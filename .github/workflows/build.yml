@@ -41,8 +41,8 @@ jobs:
                   applicationId 'com.myflac.player'
                   minSdk 34
                   targetSdk 34
-                  versionCode 4
-                  versionName '2.1'
+                  versionCode 5
+                  versionName '2.2'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -153,10 +153,29 @@ jobs:
               }
           }
           EOF
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/icon.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@drawable/icon_bg"/>
+            <foreground android:drawable="@drawable/icon_fg"/>
+          </adaptive-icon>
+          EOF
+          cat > app/src/main/res/drawable/icon_bg.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+            <gradient android:angle="315" android:startColor="#22D3EE" android:centerColor="#6366F1" android:endColor="#EC4899"/>
+          </shape>
+          EOF
+          cat > app/src/main/res/drawable/icon_fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:strokeColor="#FFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
+                android:pathData="M32,48 V60 M43,38 V70 M54,30 V78 M65,40 V68 M76,49 V59"/>
+          </vector>
+          EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
-            <application android:label="My FLAC" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <application android:label="My FLAC" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true"
                   android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode">
                 <intent-filter>
@@ -292,6 +311,14 @@ jobs:
                   status.setTextColor(Color.WHITE);
                   status.setPadding(48, 40, 48, 40);
                   status.setBackground(grad(getColor(android.R.color.system_accent1_700), getColor(android.R.color.system_accent2_700), 72));
+                  art = new ImageView(this);
+                  art.setImageResource(R.drawable.icon);
+                  art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                  art.setClipToOutline(true);
+                  LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(300, 300);
+                  ap.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+                  ap.bottomMargin = 20;
+                  root.addView(art, ap);
                   root.addView(status);
                   Button pick = new Button(this);
                   pick.setText("Pick music folder");
@@ -321,6 +348,10 @@ jobs:
                   LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
                   tp.topMargin = 16;
                   root.addView(toneBtn, tp);
+                  LinearLayout extra = new LinearLayout(this);
+                  extra.addView(btn("Albums", v -> showAlbums()), new LinearLayout.LayoutParams(0, -2, 1));
+                  extra.addView(btn("Lyrics", v -> showLyrics()), new LinearLayout.LayoutParams(0, -2, 1));
+                  root.addView(extra);
                   ListView list = new ListView(this);
                   adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
                   list.setAdapter(adapter);
@@ -336,6 +367,28 @@ jobs:
                       public void onStopTrackingTouch(SeekBar s) {}
                   });
                   root.addView(seek);
+                  TextView volLabel = new TextView(this);
+                  volLabel.setText("Volume");
+                  volLabel.setTextColor(Color.WHITE);
+                  volLabel.setPadding(32, 8, 0, 0);
+                  root.addView(volLabel);
+                  SeekBar vol = new SeekBar(this);
+                  vol.setMax(am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                  vol.setProgress(am.getStreamVolume(AudioManager.STREAM_MUSIC));
+                  vol.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar sb, int p, boolean user) {
+                          if (user) am.setStreamVolume(AudioManager.STREAM_MUSIC, p, 0);
+                      }
+                      public void onStartTrackingTouch(SeekBar sb) {}
+                      public void onStopTrackingTouch(SeekBar sb) {}
+                  });
+                  root.addView(vol);
+                  h.post(new Runnable() {
+                      public void run() {
+                          if (!vol.isPressed()) vol.setProgress(am.getStreamVolume(AudioManager.STREAM_MUSIC));
+                          h.postDelayed(this, 700);
+                      }
+                  });
                   LinearLayout row = new LinearLayout(this);
                   row.addView(btn("Prev", v -> play(index - 1)), new LinearLayout.LayoutParams(0, -2, 1));
                   row.addView(btn("Play / Pause", v -> {
@@ -480,6 +533,129 @@ jobs:
                   }
               }
 
+
+              ImageView art;
+              List<Uri> allUris = new ArrayList<>();
+              List<String> allNames = new ArrayList<>(), allAlbums = new ArrayList<>();
+              Map<String, Uri> lrc = new HashMap<>();
+              String lyrics;
+              byte[] cover;
+              int scanId = 0;
+
+              static int u24(byte[] b, int p) { return (b[p] & 255) << 16 | (b[p+1] & 255) << 8 | b[p+2] & 255; }
+              static int le32(byte[] b, int p) { return (b[p] & 255) | (b[p+1] & 255) << 8 | (b[p+2] & 255) << 16 | (b[p+3] & 255) << 24; }
+              static int be32(byte[] b, int p) { return (b[p] & 255) << 24 | (b[p+1] & 255) << 16 | (b[p+2] & 255) << 8 | b[p+3] & 255; }
+
+              /** Returns {album, lyrics}; stores the embedded picture in out[0] if out is given. */
+              String[] tags(Uri u, byte[][] out) {
+                  String[] res = {null, null};
+                  try (DataInputStream in = new DataInputStream(new BufferedInputStream(getContentResolver().openInputStream(u)))) {
+                      byte[] h4 = new byte[4];
+                      in.readFully(h4);
+                      if (h4[0] != 'f' || h4[1] != 'L' || h4[2] != 'a' || h4[3] != 'C') return res;
+                      boolean last = false;
+                      while (!last) {
+                          in.readFully(h4);
+                          last = (h4[0] & 128) != 0;
+                          int type = h4[0] & 127, len = u24(h4, 1);
+                          if (type == 4 || (type == 6 && out != null)) {
+                              byte[] b = new byte[len];
+                              in.readFully(b);
+                              if (type == 4) {
+                                  int p = 4 + le32(b, 0), n = le32(b, p);
+                                  p += 4;
+                                  for (int k = 0; k < n; k++) {
+                                      int l = le32(b, p);
+                                      p += 4;
+                                      String c = new String(b, p, l, "UTF-8");
+                                      p += l;
+                                      int eqAt = c.indexOf('=');
+                                      if (eqAt < 0) continue;
+                                      String key = c.substring(0, eqAt).toUpperCase();
+                                      if (key.equals("ALBUM")) res[0] = c.substring(eqAt + 1);
+                                      if (key.equals("LYRICS") || key.equals("UNSYNCEDLYRICS")) res[1] = c.substring(eqAt + 1);
+                                  }
+                              } else if (out[0] == null) {
+                                  int p = 4, ml = be32(b, p);
+                                  p += 4 + ml;
+                                  p += 4 + be32(b, p) + 16;
+                                  int dl = be32(b, p);
+                                  out[0] = Arrays.copyOfRange(b, p + 4, p + 4 + dl);
+                              }
+                          } else {
+                              long left = len;
+                              while (left > 0) { int sk = in.skipBytes((int) left); if (sk <= 0) return res; left -= sk; }
+                          }
+                      }
+                  } catch (Exception ex) {}
+                  return res;
+              }
+
+              static String base(String id) {
+                  int dot = id.lastIndexOf('.');
+                  return dot < 0 ? id : id.substring(0, dot);
+              }
+
+              void loadExtras(Uri u) {
+                  byte[][] pic = new byte[1][];
+                  lyrics = tags(u, pic)[1];
+                  cover = pic[0];
+                  Uri side = lrc.get(base(DocumentsContract.getDocumentId(u)));
+                  if (lyrics == null && side != null)
+                      try (InputStream in = getContentResolver().openInputStream(side)) {
+                          lyrics = new String(in.readAllBytes(), "UTF-8").replaceAll("\\[[^\\]\n]*\\]", "");
+                      } catch (Exception ex) {}
+                  android.graphics.Bitmap bm = null;
+                  if (cover != null) {
+                      android.graphics.BitmapFactory.Options op = new android.graphics.BitmapFactory.Options();
+                      op.inJustDecodeBounds = true;
+                      android.graphics.BitmapFactory.decodeByteArray(cover, 0, cover.length, op);
+                      op.inSampleSize = Math.max(1, Math.max(op.outWidth, op.outHeight) / 512);
+                      op.inJustDecodeBounds = false;
+                      bm = android.graphics.BitmapFactory.decodeByteArray(cover, 0, cover.length, op);
+                  }
+                  if (bm != null) art.setImageBitmap(bm); else art.setImageResource(R.drawable.icon);
+              }
+
+              void showLyrics() {
+                  new AlertDialog.Builder(this).setTitle("Lyrics")
+                      .setMessage(index < 0 ? "Play a song first." : lyrics == null || lyrics.trim().isEmpty()
+                          ? "No lyrics found. Add them to the FLAC's tags, or put a .lrc file with the same name next to the song." : lyrics)
+                      .setPositiveButton("Close", null).show();
+              }
+
+              void indexAlbums() {
+                  final int my = ++scanId;
+                  final List<Uri> snap = new ArrayList<>(allUris);
+                  allAlbums.clear();
+                  new Thread(() -> {
+                      List<String> found = new ArrayList<>();
+                      for (Uri u : snap) {
+                          String a = tags(u, null)[0];
+                          found.add(a == null || a.trim().isEmpty() ? "Unknown album" : a.trim());
+                      }
+                      runOnUiThread(() -> { if (my == scanId) allAlbums = found; });
+                  }).start();
+              }
+
+              void showAlbums() {
+                  if (allUris.isEmpty()) { Toast.makeText(this, "Pick your music folder first", Toast.LENGTH_SHORT).show(); return; }
+                  if (allAlbums.size() != allUris.size()) { Toast.makeText(this, "Still reading albums, try again in a moment", Toast.LENGTH_SHORT).show(); return; }
+                  List<String> names = new ArrayList<>(new TreeSet<>(allAlbums));
+                  names.add(0, "All songs");
+                  new AlertDialog.Builder(this).setTitle("Albums")
+                      .setItems(names.toArray(new String[0]), (dl, w) -> {
+                          player.stop();
+                          clearBitPerfect();
+                          index = -1;
+                          uris.clear();
+                          adapter.clear();
+                          for (int k = 0; k < allUris.size(); k++)
+                              if (w == 0 || allAlbums.get(k).equals(names.get(w))) { uris.add(allUris.get(k)); adapter.add(allNames.get(k)); }
+                          status.setText(names.get(w) + "\nTap a song to play.");
+                      }).show();
+              }
+
               void show(String text) {
                   new AlertDialog.Builder(this).setTitle("Direct USB (beta)").setMessage(text)
                       .setPositiveButton("Copy", (dl, w) -> getSystemService(ClipboardManager.class)
@@ -558,6 +734,7 @@ jobs:
                       }
                   }
                   String info = f == null ? "" : f[2] + "-bit / " + f[0] + " Hz\n";
+                  loadExtras(uris.get(i));
                   status.setText(adapter.getItem(i) + "\n" + info + mode);
                   player.setMediaItem(MediaItem.fromUri(uris.get(i)));
                   player.prepare();
@@ -571,7 +748,13 @@ jobs:
                   adapter.clear();
                   index = -1;
                   Uri tree = data.getData();
+                  allUris.clear();
+                  allNames.clear();
+                  lrc.clear();
                   scan(tree, DocumentsContract.getTreeDocumentId(tree));
+                  allUris.addAll(uris);
+                  for (int k = 0; k < adapter.getCount(); k++) allNames.add(adapter.getItem(k));
+                  indexAlbums();
                   if (uris.isEmpty()) status.setText("No FLAC files in that folder.");
               }
 
@@ -581,6 +764,8 @@ jobs:
                           DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), cols, null, null, null)) {
                       while (c != null && c.moveToNext()) {
                           if (Document.MIME_TYPE_DIR.equals(c.getString(2))) scan(tree, c.getString(0));
+                          else if (c.getString(1).toLowerCase().endsWith(".lrc"))
+                              lrc.put(base(c.getString(0)), DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)));
                           else if (c.getString(1).toLowerCase().endsWith(".flac")) {
                               uris.add(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)));
                               adapter.add(c.getString(1));
