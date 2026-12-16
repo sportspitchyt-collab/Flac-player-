@@ -40,8 +40,8 @@ jobs:
                   applicationId 'com.myflac.player'
                   minSdk 34
                   targetSdk 34
-                  versionCode 2
-                  versionName '1.1'
+                  versionCode 3
+                  versionName '2.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -53,7 +53,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
-            <application android:label="My FLAC" android:theme="@android:style/Theme.Material.NoActionBar">
+            <application android:label="My FLAC" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true"
                   android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode">
                 <intent-filter>
@@ -78,6 +78,13 @@ jobs:
           import android.provider.DocumentsContract.Document;
           import android.view.View;
           import android.widget.*;
+          import android.content.*;
+          import android.graphics.Color;
+          import android.graphics.drawable.*;
+          import android.content.res.ColorStateList;
+          import android.hardware.usb.*;
+          import android.app.AlertDialog;
+          import android.app.PendingIntent;
           import androidx.media3.common.*;
           import androidx.media3.exoplayer.ExoPlayer;
           import java.io.*;
@@ -169,9 +176,19 @@ jobs:
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
                   root.setFitsSystemWindows(true);
-                  root.setPadding(32, 100, 32, 60);
+                  root.setPadding(40, 100, 40, 60);
+                  getWindow().setBackgroundDrawable(grad(getColor(android.R.color.system_accent1_900), getColor(android.R.color.system_accent3_800), 0));
+                  TextView title = new TextView(this);
+                  title.setText("My FLAC");
+                  title.setTextSize(34);
+                  title.setTextColor(getColor(android.R.color.system_accent1_100));
+                  title.setPadding(12, 0, 0, 28);
+                  root.addView(title);
                   status = new TextView(this);
                   status.setTextSize(16);
+                  status.setTextColor(Color.WHITE);
+                  status.setPadding(48, 40, 48, 40);
+                  status.setBackground(grad(getColor(android.R.color.system_accent1_700), getColor(android.R.color.system_accent2_700), 72));
                   root.addView(status);
                   Button pick = new Button(this);
                   pick.setText("Pick music folder");
@@ -193,6 +210,10 @@ jobs:
                       }
                   });
                   root.addView(eqBtn);
+                  Button direct = btn("Direct USB (beta)", v -> directUsb());
+                  LinearLayout.LayoutParams dp = new LinearLayout.LayoutParams(-1, -2);
+                  dp.topMargin = 16;
+                  root.addView(direct, dp);
                   ListView list = new ListView(this);
                   adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
                   list.setAdapter(adapter);
@@ -229,9 +250,72 @@ jobs:
                   });
               }
 
+
+              GradientDrawable grad(int a, int b, float r) {
+                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{a, b});
+                  g.setCornerRadius(r);
+                  return g;
+              }
+
+              void directUsb() {
+                  UsbManager um = getSystemService(UsbManager.class);
+                  UsbDevice found = null;
+                  for (UsbDevice dev : um.getDeviceList().values())
+                      for (int k = 0; k < dev.getInterfaceCount(); k++)
+                          if (dev.getInterface(k).getInterfaceClass() == UsbConstants.USB_CLASS_AUDIO) found = dev;
+                  if (found == null) { show("No USB DAC found. Plug in the Spark and try again."); return; }
+                  if (!um.hasPermission(found)) {
+                      um.requestPermission(found, PendingIntent.getBroadcast(this, 0,
+                          new Intent("com.myflac.player.USB").setPackage(getPackageName()), PendingIntent.FLAG_IMMUTABLE));
+                      Toast.makeText(this, "Allow USB access, then tap Direct USB again", Toast.LENGTH_LONG).show();
+                      return;
+                  }
+                  UsbDeviceConnection con = um.openDevice(found);
+                  if (con == null) { show("Could not open the DAC."); return; }
+                  byte[] r = con.getRawDescriptors();
+                  con.close();
+                  if (r == null) { show("Could not read the DAC."); return; }
+                  StringBuilder o = new StringBuilder();
+                  o.append(found.getProductName()).append(String.format(" (%04x:%04x)\n", found.getVendorId(), found.getProductId()));
+                  AudioDeviceInfo ad = usb();
+                  if (ad != null) o.append("Rates reported by Android: ").append(Arrays.toString(ad.getSampleRates())).append("\n");
+                  int cls = 0, sub = 0, ifc = 0, alt = 0;
+                  for (int p = 0; p + 2 <= r.length; ) {
+                      int len = r[p] & 255, type = r[p + 1] & 255;
+                      if (len < 2 || p + len > r.length) break;
+                      if (type == 4 && len >= 9) {
+                          ifc = r[p+2] & 255; alt = r[p+3] & 255; cls = r[p+5] & 255; sub = r[p+6] & 255;
+                          if (cls == 1 && sub == 2) o.append("\nStream interface " + ifc + ", alt " + alt + ", protocol 0x" + Integer.toHexString(r[p+7] & 255) + "\n");
+                      } else if (type == 0x24 && cls == 1 && sub == 2 && len >= 6 && r[p+2] == 2) {
+                          o.append("  format bytes:");
+                          for (int q = 3; q < len; q++) o.append(" " + (r[p+q] & 255));
+                          o.append("\n");
+                      } else if (type == 5 && len >= 7 && cls == 1 && sub == 2) {
+                          o.append(String.format("  endpoint 0x%02x, attr 0x%02x, max %d, interval %d\n", r[p+2] & 255, r[p+3] & 255, (r[p+4] & 255) | (r[p+5] & 255) << 8, r[p+6] & 255));
+                      }
+                      p += len;
+                  }
+                  o.append("\nRaw:\n");
+                  for (byte x : r) o.append(String.format("%02x", x & 255));
+                  show(o.toString());
+              }
+
+              void show(String text) {
+                  new AlertDialog.Builder(this).setTitle("Direct USB: step 1").setMessage(text)
+                      .setPositiveButton("Copy", (dl, w) -> getSystemService(ClipboardManager.class)
+                          .setPrimaryClip(ClipData.newPlainText("DAC info", text)))
+                      .setNegativeButton("Close", null).show();
+              }
+
               Button btn(String t, View.OnClickListener l) {
                   Button x = new Button(this);
                   x.setText(t);
+                  x.setAllCaps(false);
+                  x.setTextColor(Color.WHITE);
+                  x.setStateListAnimator(null);
+                  x.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF),
+                      grad(getColor(android.R.color.system_accent1_500), getColor(android.R.color.system_accent3_500), 100), null));
+                  x.setPadding(24, 36, 24, 36);
                   x.setOnClickListener(l);
                   return x;
               }
