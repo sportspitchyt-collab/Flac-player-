@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.18)
+project(usbtone C)
+add_library(usbtone SHARED tone.c)
+target_link_libraries(usbtone m)
+target_link_options(usbtone PRIVATE "-Wl,-z,max-page-size=16384")
