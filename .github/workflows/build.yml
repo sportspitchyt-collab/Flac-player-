@@ -1,0 +1,344 @@
+name: Build APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Write project
+        run: |
+          mkdir -p app/src/main/java/com/myflac/player
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "MyFlac"
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' apply false }
+          EOF
+          echo "android.useAndroidX=true" > gradle.properties
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.myflac.player'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.myflac.player'
+                  minSdk 34
+                  targetSdk 34
+                  versionCode 2
+                  versionName '1.1'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies { implementation 'androidx.media3:media3-exoplayer:1.5.1' }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <application android:label="My FLAC" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/myflac/player/MainActivity.java <<'EOF'
+          package com.myflac.player;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.database.Cursor;
+          import android.media.*;
+          import android.media.audiofx.DynamicsProcessing;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.DocumentsContract;
+          import android.provider.DocumentsContract.Document;
+          import android.view.View;
+          import android.widget.*;
+          import androidx.media3.common.*;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import java.io.*;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              ExoPlayer player;
+              AudioManager am;
+              TextView status;
+              SeekBar seek;
+              ArrayAdapter<String> adapter;
+              List<Uri> uris = new ArrayList<>();
+              int index = -1;
+                            AudioDeviceInfo bpDevice;
+              DynamicsProcessing fx;
+              int eq = 0;
+              static final String[] EQ_NAMES = {"Off", "Harman (Super Review)", "Harman (Harpo)", "Harman (ToneDeafMonk)"};
+              static final double[] PREAMP = {0, -3.3, -3.1, -2.8};
+              // {type: 0 low shelf, 1 peak, 2 high shelf; Hz; dB; Q}. AutoEq via OPRA (CC BY-SA 4.0)
+              static final double[][][] FILTERS = {{},
+                {{0,105,.5,.7},{1,528,5.3,.55},{1,144,-8,.37},{1,324,3.7,1.46},{1,1974,.8,2.19},{2,10000,-1.1,.7},{1,5224,-1.7,4.99},{1,38,-.3,1.94},{1,70,.3,2},{1,6268,.9,6}},
+                {{0,105,-5.3,.7},{1,146,-6.8,.51},{1,556,4.1,.63},{1,4493,2.6,1.83},{1,297,2.5,1.41},{2,10000,-2.5,.7},{1,6799,2.1,5.25},{1,2642,-1.5,3.74},{1,38,-.3,2.02},{1,2017,.5,4.27}},
+                {{0,105,5.9,.7},{1,63,-6.4,.34},{1,344,5.1,.88},{1,165,-3,.47},{1,742,2,.87},{2,10000,-2.8,.7},{1,6580,2.3,6},{1,5359,-1.6,5.4},{1,3967,.9,4.08},{1,2938,-.7,4.52}}};
+
+              static double gainAt(double[][] fs, double hz) {
+                  double total = 0, w = 2 * Math.PI * hz / 48000;
+                  for (double[] p : fs) {
+                      double A = Math.pow(10, p[2] / 40), w0 = 2 * Math.PI * p[1] / 48000;
+                      double cs = Math.cos(w0), al = Math.sin(w0) / (2 * p[3]), k = 2 * Math.sqrt(A) * al;
+                      double b0, b1, b2, a0, a1, a2;
+                      if (p[0] == 1) {
+                          b0 = 1 + al * A; b1 = -2 * cs; b2 = 1 - al * A;
+                          a0 = 1 + al / A; a1 = -2 * cs; a2 = 1 - al / A;
+                      } else {
+                          double g = p[0] == 0 ? 1 : -1;
+                          b0 = A * ((A + 1) - g * (A - 1) * cs + k);
+                          b1 = 2 * g * A * ((A - 1) - g * (A + 1) * cs);
+                          b2 = A * ((A + 1) - g * (A - 1) * cs - k);
+                          a0 = (A + 1) + g * (A - 1) * cs + k;
+                          a1 = -2 * g * ((A - 1) + g * (A + 1) * cs);
+                          a2 = (A + 1) + g * (A - 1) * cs - k;
+                      }
+                      total += 10 * Math.log10(power(b0, b1, b2, w) / power(a0, a1, a2, w));
+                  }
+                  return total;
+              }
+
+              static double power(double x, double y, double z, double w) {
+                  double re = x + y * Math.cos(w) + z * Math.cos(2 * w), im = y * Math.sin(w) + z * Math.sin(2 * w);
+                  return re * re + im * im;
+              }
+
+              boolean applyEq() {
+                  if (fx != null) { fx.release(); fx = null; }
+                  if (eq == 0) return true;
+                  try {
+                      int n = 64;
+                      DynamicsProcessing.Config cfg = new DynamicsProcessing.Config.Builder(
+                          DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, true, n, false, 0, false, 0, false).build();
+                      DynamicsProcessing.Eq e = new DynamicsProcessing.Eq(true, true, n);
+                      for (int j = 0; j < n; j++) {
+                          double top = 20 * Math.pow(1000, (j + 1.0) / n), mid = 20 * Math.pow(1000, (j + .5) / n);
+                          e.setBand(j, new DynamicsProcessing.EqBand(true, (float) top, (float) gainAt(FILTERS[eq], mid)));
+                      }
+                      cfg.setPreEqAllChannelsTo(e);
+                      cfg.setInputGainAllChannelsTo((float) PREAMP[eq]);
+                      fx = new DynamicsProcessing(0, player.getAudioSessionId(), cfg);
+                      fx.setEnabled(true);
+                      return true;
+                  } catch (Exception ex) { eq = 0; return false; }
+              }
+              final android.media.AudioAttributes media = new android.media.AudioAttributes.Builder()
+                  .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                  .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build();
+              Handler h = new Handler(Looper.getMainLooper());
+
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  am = getSystemService(AudioManager.class);
+                  player = new ExoPlayer.Builder(this).build();
+                  player.addListener(new Player.Listener() {
+                      public void onPlaybackStateChanged(int s) {
+                          if (s == Player.STATE_ENDED && index + 1 < uris.size()) play(index + 1);
+                      }
+                      public void onPlayerError(PlaybackException e) {
+                          status.setText("Error: " + e.getErrorCodeName());
+                      }
+                  });
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setFitsSystemWindows(true);
+                  root.setPadding(32, 100, 32, 60);
+                  status = new TextView(this);
+                  status.setTextSize(16);
+                  root.addView(status);
+                  Button pick = new Button(this);
+                  pick.setText("Pick music folder");
+                  pick.setOnClickListener(v -> startActivityForResult(
+                      new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 1));
+                  root.addView(pick);
+                                    Button eqBtn = btn("EQ: Off", null);
+                  eqBtn.setOnClickListener(v -> {
+                      eq = (eq + 1) % EQ_NAMES.length;
+                      boolean ok = applyEq();
+                      eqBtn.setText("EQ: " + EQ_NAMES[eq]);
+                      if (!ok) { status.setText("This phone refused the EQ."); return; }
+                      if (index >= 0) {
+                          long pos = player.getCurrentPosition();
+                          boolean was = player.getPlayWhenReady();
+                          play(index);
+                          player.seekTo(pos);
+                          player.setPlayWhenReady(was);
+                      }
+                  });
+                  root.addView(eqBtn);
+                  ListView list = new ListView(this);
+                  adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
+                  list.setAdapter(adapter);
+                  list.setOnItemClickListener((p, v, i, id) -> play(i));
+                  root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+                  seek = new SeekBar(this);
+                  seek.setMax(1000);
+                  seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar s, int p, boolean user) {
+                          if (user && player.getDuration() > 0) player.seekTo(player.getDuration() * p / 1000);
+                      }
+                      public void onStartTrackingTouch(SeekBar s) {}
+                      public void onStopTrackingTouch(SeekBar s) {}
+                  });
+                  root.addView(seek);
+                  LinearLayout row = new LinearLayout(this);
+                  row.addView(btn("Prev", v -> play(index - 1)), new LinearLayout.LayoutParams(0, -2, 1));
+                  row.addView(btn("Play / Pause", v -> {
+                      if (player.isPlaying()) player.pause(); else player.play();
+                  }), new LinearLayout.LayoutParams(0, -2, 1));
+                  row.addView(btn("Next", v -> play(index + 1)), new LinearLayout.LayoutParams(0, -2, 1));
+                  root.addView(row);
+                  setContentView(root);
+                  AudioDeviceInfo d = usb();
+                  if (d == null) status.setText("No USB DAC found. Plug it in and pick a song.");
+                  else status.setText(d.getProductName() + "\nBit-perfect: " +
+                      (bitPerfectModes(d).isEmpty() ? "Not supported" : "Supported"));
+                  h.post(new Runnable() {
+                      public void run() {
+                          if (player.getDuration() > 0)
+                              seek.setProgress((int) (player.getCurrentPosition() * 1000 / player.getDuration()));
+                          h.postDelayed(this, 500);
+                      }
+                  });
+              }
+
+              Button btn(String t, View.OnClickListener l) {
+                  Button x = new Button(this);
+                  x.setText(t);
+                  x.setOnClickListener(l);
+                  return x;
+              }
+
+              AudioDeviceInfo usb() {
+                  for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS))
+                      if (d.getType() == AudioDeviceInfo.TYPE_USB_HEADSET || d.getType() == AudioDeviceInfo.TYPE_USB_DEVICE)
+                          return d;
+                  return null;
+              }
+
+              List<AudioMixerAttributes> bitPerfectModes(AudioDeviceInfo d) {
+                  List<AudioMixerAttributes> out = new ArrayList<>();
+                  for (AudioMixerAttributes a : am.getSupportedMixerAttributes(d))
+                      if (a.getMixerBehavior() == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT) out.add(a);
+                  return out;
+              }
+
+              int[] flacInfo(Uri u) {
+                  try (InputStream in = getContentResolver().openInputStream(u)) {
+                      byte[] x = in.readNBytes(26);
+                      if (x.length < 26 || x[0] != 'f' || x[1] != 'L' || x[2] != 'a' || x[3] != 'C') return null;
+                      int a = x[18] & 255, c = x[19] & 255, e = x[20] & 255, f = x[21] & 255;
+                      return new int[]{ (a << 12) | (c << 4) | (e >> 4), ((e >> 1) & 7) + 1, (((e & 1) << 4) | (f >> 4)) + 1 };
+                  } catch (Exception ex) { return null; }
+              }
+
+              void clearBitPerfect() {
+                  if (bpDevice != null) {
+                      try { am.clearPreferredMixerAttributes(media, bpDevice); } catch (Exception e) {}
+                      bpDevice = null;
+                  }
+              }
+
+              void play(int i) {
+                  if (i < 0 || i >= uris.size()) return;
+                  index = i;
+                  player.stop();
+                  clearBitPerfect();
+                  int[] f = flacInfo(uris.get(i));
+                  AudioDeviceInfo d = usb();
+                  String mode = "Normal Android output";
+                  if (eq != 0) mode = "EQ on: " + EQ_NAMES[eq] + " (not bit-perfect)";
+                  else if (d == null) mode = "No USB DAC, normal output";
+                  else if (f != null && f[2] != 16) mode = "Normal output (v1 does bit-perfect for 16-bit only)";
+                  else if (f != null) {
+                      mode = "Normal output (no matching bit-perfect mode)";
+                      for (AudioMixerAttributes a : bitPerfectModes(d)) {
+                          AudioFormat af = a.getFormat();
+                          if (af.getSampleRate() == f[0] && af.getChannelCount() == f[1]
+                                  && af.getEncoding() == AudioFormat.ENCODING_PCM_16BIT) {
+                              try {
+                                  if (am.setPreferredMixerAttributes(media, d, a)) {
+                                      bpDevice = d;
+                                      mode = "Bit-perfect requested";
+                                  }
+                              } catch (Exception ex) {}
+                              break;
+                          }
+                      }
+                  }
+                  String info = f == null ? "" : f[2] + "-bit / " + f[0] + " Hz\n";
+                  status.setText(adapter.getItem(i) + "\n" + info + mode);
+                  player.setMediaItem(MediaItem.fromUri(uris.get(i)));
+                  player.prepare();
+                  player.play();
+              }
+
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (res != RESULT_OK || data == null) return;
+                  player.stop();
+                  uris.clear();
+                  adapter.clear();
+                  index = -1;
+                  Uri tree = data.getData();
+                  scan(tree, DocumentsContract.getTreeDocumentId(tree));
+                  if (uris.isEmpty()) status.setText("No FLAC files in that folder.");
+              }
+
+              void scan(Uri tree, String id) {
+                  String[] cols = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE };
+                  try (Cursor c = getContentResolver().query(
+                          DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), cols, null, null, null)) {
+                      while (c != null && c.moveToNext()) {
+                          if (Document.MIME_TYPE_DIR.equals(c.getString(2))) scan(tree, c.getString(0));
+                          else if (c.getString(1).toLowerCase().endsWith(".flac")) {
+                              uris.add(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)));
+                              adapter.add(c.getString(1));
+                          }
+                      }
+                  }
+              }
+
+              protected void onDestroy() {
+                  h.removeCallbacksAndMessages(null);
+                                    if (fx != null) fx.release();
+                  player.release();
+                  clearBitPerfect();
+                  super.onDestroy();
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk MyFlac.apk
+          gh release create "v${{ github.run_number }}" MyFlac.apk --repo "${{ github.repository }}" --title "My FLAC build ${{ github.run_number }}" --notes "Debug build"
