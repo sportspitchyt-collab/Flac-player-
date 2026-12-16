@@ -36,12 +36,13 @@ jobs:
           android {
               namespace 'com.myflac.player'
               compileSdk 35
+              externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt' } }
               defaultConfig {
                   applicationId 'com.myflac.player'
                   minSdk 34
                   targetSdk 34
-                  versionCode 3
-                  versionName '2.0'
+                  versionCode 4
+                  versionName '2.1'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -49,6 +50,108 @@ jobs:
               }
           }
           dependencies { implementation 'androidx.media3:media3-exoplayer:1.5.1' }
+          EOF
+          mkdir -p app/src/main/cpp
+          cat > app/src/main/cpp/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.18)
+          project(usbtone C)
+          add_library(usbtone SHARED tone.c)
+          target_link_libraries(usbtone m)
+          target_link_options(usbtone PRIVATE "-Wl,-z,max-page-size=16384")
+          EOF
+          cat > app/src/main/cpp/tone.c <<'EOF'
+          #include <jni.h>
+          #include <linux/usbdevice_fs.h>
+          #include <sys/ioctl.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <math.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <time.h>
+
+          #define NURB 8
+          #define NPKT 32
+          #define FRAMES 6
+          #define PKT (FRAMES * 4)
+
+          static long now_ms(void) {
+              struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+              return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+          }
+
+          static void fill(int16_t *p, long *n, long total) {
+              for (int i = 0; i < NPKT * FRAMES; i++, (*n)++) {
+                  double env = 1.0, fade = 24000.0;
+                  if (*n < fade) env = *n / fade;
+                  if (*n > total - fade) env = (total - *n) / fade;
+                  if (env < 0) env = 0;
+                  int16_t v = (int16_t)(100.0 * env * sin(2 * M_PI * 440.0 * *n / 48000.0));
+                  p[i * 2] = v; p[i * 2 + 1] = v;
+              }
+          }
+
+          JNIEXPORT jstring JNICALL
+          Java_com_myflac_player_MainActivity_tone(JNIEnv *env, jclass c, jint fd) {
+              const long total = 48000 * 3;
+              struct usbdevfs_urb *u[NURB];
+              long n = 0, start = now_ms();
+              int flying = 0, done = 0, bad = 0, err = 0;
+              size_t sz = sizeof(struct usbdevfs_urb) + NPKT * sizeof(struct usbdevfs_iso_packet_desc);
+              for (int i = 0; i < NURB; i++) {
+                  u[i] = calloc(1, sz);
+                  u[i]->type = USBDEVFS_URB_TYPE_ISO;
+                  u[i]->endpoint = 0x01;
+                  u[i]->flags = USBDEVFS_URB_ISO_ASAP;
+                  u[i]->buffer = malloc(NPKT * PKT);
+                  u[i]->buffer_length = NPKT * PKT;
+                  u[i]->number_of_packets = NPKT;
+                  for (int k = 0; k < NPKT; k++) u[i]->iso_frame_desc[k].length = PKT;
+                  fill(u[i]->buffer, &n, total);
+                  if (ioctl(fd, USBDEVFS_SUBMITURB, u[i]) < 0) { err = errno; break; }
+                  flying++;
+              }
+              while (flying > 0 && !err && now_ms() - start < 6000) {
+                  struct usbdevfs_urb *r = NULL;
+                  if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &r) < 0) {
+                      if (errno != EAGAIN) { err = errno; break; }
+                      usleep(1000); continue;
+                  }
+                  flying--;
+                  for (int k = 0; k < NPKT; k++) {
+                      if (r->iso_frame_desc[k].status) bad++; else done++;
+                      r->iso_frame_desc[k].status = 0;
+                      r->iso_frame_desc[k].actual_length = 0;
+                  }
+                  if (n < total) {
+                      fill(r->buffer, &n, total);
+                      r->status = 0; r->actual_length = 0; r->error_count = 0;
+                      if (ioctl(fd, USBDEVFS_SUBMITURB, r) < 0) { err = errno; break; }
+                      flying++;
+                  }
+              }
+              for (int i = 0; i < NURB; i++) if (u[i]) ioctl(fd, USBDEVFS_DISCARDURB, u[i]);
+              long t0 = now_ms();
+              while (now_ms() - t0 < 300) {
+                  struct usbdevfs_urb *r;
+                  if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &r) < 0) usleep(5000);
+              }
+              /* URB memory is deliberately not freed: a late completion must not touch freed memory */
+              char out[200];
+              snprintf(out, sizeof out, "packets ok: %d\npackets failed: %d\ntime: %ld ms\nerror: %s",
+                       done, bad, t0 - start, err ? strerror(err) : "none");
+              return (*env)->NewStringUTF(env, out);
+          }
+
+          JNIEXPORT void JNICALL
+          Java_com_myflac_player_MainActivity_reattach(JNIEnv *env, jclass c, jint fd) {
+              for (int i = 0; i < 3; i++) {
+                  struct usbdevfs_ioctl cmd = { .ifno = i, .ioctl_code = USBDEVFS_CONNECT, .data = NULL };
+                  ioctl(fd, USBDEVFS_IOCTL, &cmd);
+              }
+          }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -214,6 +317,10 @@ jobs:
                   LinearLayout.LayoutParams dp = new LinearLayout.LayoutParams(-1, -2);
                   dp.topMargin = 16;
                   root.addView(direct, dp);
+                  Button toneBtn = btn("Direct USB test tone", v -> toneTest());
+                  LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, -2);
+                  tp.topMargin = 16;
+                  root.addView(toneBtn, tp);
                   ListView list = new ListView(this);
                   adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
                   list.setAdapter(adapter);
@@ -300,8 +407,81 @@ jobs:
                   show(o.toString());
               }
 
+
+              static native String tone(int fd);
+              static native void reattach(int fd);
+              boolean toneBusy;
+
+              void toneTest() {
+                  if (toneBusy) return;
+                  new AlertDialog.Builder(this).setTitle("Test tone")
+                      .setMessage("TAKE THE IEMs OUT OF YOUR EARS first.\n\nThis plays 3 seconds of a very quiet beep through our own USB driver. Hold an IEM near your ear to listen. Don't put it in.")
+                      .setPositiveButton("They're out, play", (dl, w) -> {
+                          toneBusy = true;
+                          player.pause();
+                          clearBitPerfect();
+                          new Thread(() -> {
+                              String res;
+                              try { res = runTone(); } catch (Throwable t) { res = "Crashed: " + t; }
+                              final String msg = res;
+                              runOnUiThread(() -> { toneBusy = false; show(msg); });
+                          }).start();
+                      })
+                      .setNegativeButton("Cancel", null).show();
+              }
+
+              String runTone() throws Exception {
+                  UsbManager um = getSystemService(UsbManager.class);
+                  UsbDevice dev = null;
+                  for (UsbDevice x : um.getDeviceList().values())
+                      if (x.getVendorId() == 0x3302 && x.getProductId() == 0x33a7) dev = x;
+                  if (dev == null) return "Spark not found.";
+                  if (!um.hasPermission(dev)) return "Tap Direct USB first and allow USB access.";
+                  UsbInterface ctl = null, idle = null, play = null;
+                  for (int k = 0; k < dev.getInterfaceCount(); k++) {
+                      UsbInterface f = dev.getInterface(k);
+                      if (f.getId() == 0) ctl = f;
+                      if (f.getId() == 1 && f.getAlternateSetting() == 0) idle = f;
+                      if (f.getId() == 1 && f.getAlternateSetting() == 1) play = f;
+                  }
+                  if (ctl == null || idle == null || play == null) return "Expected interfaces not found.";
+                  UsbDeviceConnection con = um.openDevice(dev);
+                  if (con == null) return "Could not open the Spark.";
+                  byte[][] old = new byte[2][];
+                  try {
+                      if (!con.claimInterface(ctl, true) || !con.claimInterface(play, true)) return "Could not take the Spark from Android.";
+                      for (int ch = 1; ch <= 2; ch++) {
+                          byte[] cur = new byte[2], range = new byte[8];
+                          if (con.controlTransfer(0xA1, 1, 0x0200 | ch, 0x0200, cur, 2, 500) != 2) return "Could not read volume. Stopped, nothing played.";
+                          if (con.controlTransfer(0xA1, 2, 0x0200 | ch, 0x0200, range, 8, 500) < 8) return "Could not read volume range. Stopped, nothing played.";
+                          int min = (short) ((range[2] & 255) | range[3] << 8), max = (short) ((range[4] & 255) | range[5] << 8);
+                          int want = Math.max(min, Math.min(max, -30 * 256));
+                          if (want > -20 * 256) return "Can't set a safe volume. Stopped, nothing played.";
+                          byte[] set = { (byte) want, (byte) (want >> 8) }, back = new byte[2];
+                          if (con.controlTransfer(0x21, 1, 0x0200 | ch, 0x0200, set, 2, 500) != 2) return "Could not set volume. Stopped, nothing played.";
+                          old[ch - 1] = cur;
+                          if (con.controlTransfer(0xA1, 1, 0x0200 | ch, 0x0200, back, 2, 500) != 2
+                                  || (short) ((back[0] & 255) | back[1] << 8) > -20 * 256) return "Volume did not go down. Stopped, nothing played.";
+                      }
+                      byte[] rate = { (byte) 0x80, (byte) 0xBB, 0, 0 };
+                      if (con.controlTransfer(0x21, 1, 0x0100, 0x0900, rate, 4, 500) != 4) return "Could not set 48 kHz.";
+                      if (!con.setInterface(play)) return "Could not start the 16-bit stream.";
+                      System.loadLibrary("usbtone");
+                      String r = tone(con.getFileDescriptor());
+                      return "Test tone finished\n" + r + "\n\nDid you hear a beep?";
+                  } finally {
+                      con.setInterface(idle);
+                      for (int ch = 1; ch <= 2; ch++)
+                          if (old[ch - 1] != null) con.controlTransfer(0x21, 1, 0x0200 | ch, 0x0200, old[ch - 1], 2, 500);
+                      con.releaseInterface(play);
+                      con.releaseInterface(ctl);
+                      try { System.loadLibrary("usbtone"); reattach(con.getFileDescriptor()); } catch (Throwable t) {}
+                      con.close();
+                  }
+              }
+
               void show(String text) {
-                  new AlertDialog.Builder(this).setTitle("Direct USB: step 1").setMessage(text)
+                  new AlertDialog.Builder(this).setTitle("Direct USB (beta)").setMessage(text)
                       .setPositiveButton("Copy", (dl, w) -> getSystemService(ClipboardManager.class)
                           .setPrimaryClip(ClipData.newPlainText("DAC info", text)))
                       .setNegativeButton("Close", null).show();
