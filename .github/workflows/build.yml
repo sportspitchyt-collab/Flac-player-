@@ -41,8 +41,8 @@ jobs:
                   applicationId 'com.myflac.player'
                   minSdk 34
                   targetSdk 34
-                  versionCode 5
-                  versionName '2.2'
+                  versionCode 6
+                  versionName '3.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -289,7 +289,8 @@ jobs:
                   player = new ExoPlayer.Builder(this).build();
                   player.addListener(new Player.Listener() {
                       public void onPlaybackStateChanged(int s) {
-                          if (s == Player.STATE_ENDED && index + 1 < uris.size()) play(index + 1);
+                          if (s != Player.STATE_ENDED || index < 0) return;
+                          if (repeat) play(index); else play(nextIndex());
                       }
                       public void onPlayerError(PlaybackException e) {
                           status.setText("Error: " + e.getErrorCodeName());
@@ -315,7 +316,7 @@ jobs:
                   art.setImageResource(R.drawable.icon);
                   art.setScaleType(ImageView.ScaleType.CENTER_CROP);
                   art.setClipToOutline(true);
-                  LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(300, 300);
+                  LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(200, 200);
                   ap.gravity = android.view.Gravity.CENTER_HORIZONTAL;
                   ap.bottomMargin = 20;
                   root.addView(art, ap);
@@ -352,6 +353,15 @@ jobs:
                   extra.addView(btn("Albums", v -> showAlbums()), new LinearLayout.LayoutParams(0, -2, 1));
                   extra.addView(btn("Lyrics", v -> showLyrics()), new LinearLayout.LayoutParams(0, -2, 1));
                   root.addView(extra);
+                  LinearLayout modes = new LinearLayout(this);
+                  modes.addView(btn("Search", v -> search()), new LinearLayout.LayoutParams(0, -2, 1));
+                  Button sh = btn("Shuffle: Off", null);
+                  sh.setOnClickListener(v -> { shuffle = !shuffle; sh.setText("Shuffle: " + (shuffle ? "On" : "Off")); });
+                  modes.addView(sh, new LinearLayout.LayoutParams(0, -2, 1));
+                  Button rp = btn("Repeat: Off", null);
+                  rp.setOnClickListener(v -> { repeat = !repeat; rp.setText("Repeat: " + (repeat ? "On" : "Off")); });
+                  modes.addView(rp, new LinearLayout.LayoutParams(0, -2, 1));
+                  root.addView(modes);
                   ListView list = new ListView(this);
                   adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
                   list.setAdapter(adapter);
@@ -394,9 +404,11 @@ jobs:
                   row.addView(btn("Play / Pause", v -> {
                       if (player.isPlaying()) player.pause(); else player.play();
                   }), new LinearLayout.LayoutParams(0, -2, 1));
-                  row.addView(btn("Next", v -> play(index + 1)), new LinearLayout.LayoutParams(0, -2, 1));
+                  row.addView(btn("Next", v -> play(nextIndex())), new LinearLayout.LayoutParams(0, -2, 1));
                   root.addView(row);
                   setContentView(root);
+                  String saved = getPreferences(MODE_PRIVATE).getString("folder", null);
+                  if (saved != null) h.post(() -> loadFolder(Uri.parse(saved)));
                   AudioDeviceInfo d = usb();
                   if (d == null) status.setText("No USB DAC found. Plug it in and pick a song.");
                   else status.setText(d.getProductName() + "\nBit-perfect: " +
@@ -656,6 +668,54 @@ jobs:
                       }).show();
               }
 
+
+              boolean shuffle, repeat;
+              final Random rnd = new Random();
+
+              int nextIndex() {
+                  if (shuffle && uris.size() > 1) {
+                      int n = rnd.nextInt(uris.size() - 1);
+                      return n >= index && index >= 0 ? n + 1 : n;
+                  }
+                  return index + 1;
+              }
+
+              void loadFolder(Uri tree) {
+                  player.stop();
+                  clearBitPerfect();
+                  uris.clear();
+                  adapter.clear();
+                  index = -1;
+                  allUris.clear();
+                  allNames.clear();
+                  lrc.clear();
+                  try { scan(tree, DocumentsContract.getTreeDocumentId(tree)); }
+                  catch (Exception ex) { status.setText("Can't open that folder any more. Pick it again."); return; }
+                  allUris.addAll(uris);
+                  for (int k = 0; k < adapter.getCount(); k++) allNames.add(adapter.getItem(k));
+                  indexAlbums();
+                  status.setText(uris.isEmpty() ? "No FLAC files in that folder." : uris.size() + " songs. Tap one to play.");
+              }
+
+              void search() {
+                  if (allUris.isEmpty()) { Toast.makeText(this, "Pick your music folder first", Toast.LENGTH_SHORT).show(); return; }
+                  EditText box = new EditText(this);
+                  box.setHint("Song name (leave empty for all)");
+                  new AlertDialog.Builder(this).setTitle("Search").setView(box)
+                      .setPositiveButton("Search", (dl, w) -> {
+                          String q = box.getText().toString().trim().toLowerCase();
+                          player.stop();
+                          clearBitPerfect();
+                          index = -1;
+                          uris.clear();
+                          adapter.clear();
+                          for (int k = 0; k < allUris.size(); k++)
+                              if (allNames.get(k).toLowerCase().contains(q)) { uris.add(allUris.get(k)); adapter.add(allNames.get(k)); }
+                          status.setText(uris.size() + " songs found.");
+                      })
+                      .setNegativeButton("Cancel", null).show();
+              }
+
               void show(String text) {
                   new AlertDialog.Builder(this).setTitle("Direct USB (beta)").setMessage(text)
                       .setPositiveButton("Copy", (dl, w) -> getSystemService(ClipboardManager.class)
@@ -743,19 +803,10 @@ jobs:
 
               protected void onActivityResult(int req, int res, Intent data) {
                   if (res != RESULT_OK || data == null) return;
-                  player.stop();
-                  uris.clear();
-                  adapter.clear();
-                  index = -1;
                   Uri tree = data.getData();
-                  allUris.clear();
-                  allNames.clear();
-                  lrc.clear();
-                  scan(tree, DocumentsContract.getTreeDocumentId(tree));
-                  allUris.addAll(uris);
-                  for (int k = 0; k < adapter.getCount(); k++) allNames.add(adapter.getItem(k));
-                  indexAlbums();
-                  if (uris.isEmpty()) status.setText("No FLAC files in that folder.");
+                  try { getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ex) {}
+                  getPreferences(MODE_PRIVATE).edit().putString("folder", tree.toString()).apply();
+                  loadFolder(tree);
               }
 
               void scan(Uri tree, String id) {
