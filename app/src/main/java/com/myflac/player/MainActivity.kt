@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import kotlin.math.roundToInt
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -178,6 +179,11 @@ fun Home(onAlbum: (String) -> Unit) {
                     items(albums) { (name, list) -> AlbumCard(name, list.first(), Modifier.width(200.dp)) { onAlbum(name) } }
                 }
             }
+            val favList = Engine.tracks.filter { it.uri.toString() in Engine.favs }
+            if (favList.isNotEmpty()) {
+                item { Text("Favorites", Modifier.padding(20.dp, 28.dp, 20.dp, 8.dp), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+                items(favList) { t -> TrackRow(t) { Engine.play(favList, favList.indexOf(t)) } }
+            }
             item { Text("Songs", Modifier.padding(20.dp, 28.dp, 20.dp, 8.dp), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold) }
             items(Engine.tracks.take(15)) { t -> TrackRow(t) { Engine.play(Engine.tracks, Engine.tracks.indexOf(t)) } }
         }
@@ -239,38 +245,50 @@ fun Search() {
 @Composable
 fun Settings(pick: () -> Unit) {
     val c = LocalContext.current
-    var warn by remember { mutableStateOf(false) }
-    var running by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<String?>(null) }
     @Composable fun Item(icon: ImageVector, title: String, sub: String, onClick: () -> Unit) =
         ListItem({ Text(title) }, Modifier.clickable(onClick = onClick), supportingContent = { Text(sub) }, leadingContent = { Icon(icon, null, tint = Accent) })
     LazyColumn(Modifier.fillMaxSize()) {
         item { Title("Settings") }
         item { Item(Icons.Rounded.Folder, "Music folder", if (Engine.scanning) "Reading..." else "${Engine.tracks.size} songs. Tap to choose a folder", pick) }
-        item { Text("Equalizer: KZ Castor", Modifier.padding(20.dp, 20.dp, 20.dp, 4.dp), color = Dim) }
+        item { Text("Output", Modifier.padding(20.dp, 20.dp, 20.dp, 4.dp), color = Dim) }
+        item {
+            ListItem({ Text("Direct USB (Audiocular Spark)") },
+                supportingContent = { Text(
+                    when {
+                        Engine.directInfo != null -> Engine.directInfo!!
+                        Engine.directWanted && !Usb.present(c) -> "On, waiting for the Spark to be plugged in"
+                        Engine.directWanted -> "On. Starts with the next song"
+                        else -> "Off. Using Android audio" }) },
+                leadingContent = { Icon(Icons.Rounded.Usb, null, tint = Accent) },
+                trailingContent = { Switch(Engine.directWanted, { Engine.setDirect(it) }) })
+        }
+        if (Engine.notice.isNotEmpty()) item { Text(Engine.notice, Modifier.padding(20.dp, 0.dp), color = Accent, fontSize = 13.sp) }
+        item {
+            Text("Direct mode sends your music to the Spark with our own driver, skipping Android's mixer. The volume then controls the Spark itself and starts quiet. Turn it up slowly with the IEMs in.",
+                Modifier.padding(20.dp, 6.dp), color = Dim, fontSize = 12.sp)
+        }
+        item { Text("Equalizer", Modifier.padding(20.dp, 20.dp, 20.dp, 4.dp), color = Dim) }
         items(Engine.eqNames.indices.toList()) { i ->
             Row(Modifier.fillMaxWidth().clickable { Engine.selectEq(i) }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(Engine.eq == i, { Engine.selectEq(i) })
-                Text(Engine.eqNames[i], color = Color.White)
+                Text(Engine.eqNames[i] + if (i in 1..3) "  (KZ Castor)" else "", color = Color.White)
             }
         }
-        item { Text("USB DAC", Modifier.padding(20.dp, 20.dp, 20.dp, 4.dp), color = Dim) }
-        item { Item(Icons.Rounded.Usb, "Direct USB test tone", if (running) "Running..." else "Beta. Take your IEMs out first") { if (!running) warn = true } }
-    }
-    if (warn) AlertDialog({ warn = false },
-        confirmButton = { TextButton({
-            warn = false; running = true; Engine.pause()
-            Thread {
-                val r = try { UsbTest.run(c) } catch (t: Throwable) { "Crashed: $t" }
-                c.mainExecutor.execute { running = false; result = r }
-            }.start()
-        }) { Text("They're out, play") } },
-        dismissButton = { TextButton({ warn = false }) { Text("Cancel") } },
-        title = { Text("Take your IEMs out") },
-        text = { Text("This plays a 3-second beep through our own USB driver, which hasn't been proven on your Spark yet. Hold an IEM near your ear. Don't put it in.") })
-    result?.let { r ->
-        AlertDialog({ result = null }, confirmButton = { TextButton({ result = null }) { Text("Close") } },
-            title = { Text("Direct USB") }, text = { Text(r) })
+        item {
+            Text("Custom EQ bands (Hz). Moving a slider switches to Custom.", Modifier.padding(20.dp, 16.dp, 20.dp, 4.dp), color = Dim, fontSize = 13.sp)
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(Engine.shapes) { (name, v) -> AssistChip({ Engine.setShape(v) }, { Text(name) }) }
+            }
+        }
+        items(Engine.bandNames.indices.toList()) { i ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(Engine.bandNames[i], Modifier.width(40.dp), color = Color.White, fontSize = 13.sp)
+                Slider(Engine.gains[i], { Engine.setBand(i, (it * 2).roundToInt() / 2f) }, Modifier.weight(1f), valueRange = -12f..12f)
+                Text("%+.1f".format(Engine.gains[i]), Modifier.width(48.dp), color = Dim, fontSize = 13.sp)
+            }
+        }
+        item { Text("Offline", Modifier.padding(20.dp, 24.dp, 20.dp, 4.dp), color = Dim) }
+        item { Text("This app has no internet permission. Everything stays on your phone.", Modifier.padding(20.dp, 0.dp, 20.dp, 32.dp), color = Color.White, fontSize = 14.sp) }
     }
 }
 
@@ -304,6 +322,7 @@ fun NowPlaying(close: () -> Unit) {
     var dur by remember { mutableStateOf(0L) }
     var drag by remember { mutableStateOf<Float?>(null) }
     var timerMenu by remember { mutableStateOf(false) }
+    var path by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
             pos = Engine.player.currentPosition
@@ -332,7 +351,7 @@ fun NowPlaying(close: () -> Unit) {
                 Text(t.title, maxLines = 1, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.basicMarquee())
                 Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Dim, fontSize = 17.sp)
                 val f = Engine.info
-                Text((if (f != null && f.rate > 0) "FLAC  ${f.bits}-bit / ${f.rate / 1000.0} kHz  ·  " else "") + Engine.output, color = Accent, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                Text((if (f != null && f.rate > 0) "FLAC  ${f.bits}-bit / ${f.rate / 1000.0} kHz  ·  " else "") + (Engine.directInfo ?: Engine.output), color = Accent, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
             }
             Slider(drag ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f, { drag = it },
                 onValueChangeFinished = { drag?.let { Engine.player.seekTo((it * dur).toLong()) }; drag = null },
@@ -353,9 +372,18 @@ fun NowPlaying(close: () -> Unit) {
                 }) {
                     Icon(if (Engine.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", tint = if (Engine.repeatMode != Player.REPEAT_MODE_OFF) Accent else Dim) }
             }
+            if (path) AlertDialog({ path = false }, confirmButton = { TextButton({ path = false }) { Text("Close") } }, title = { Text("Signal path") }, text = {
+                val f = Engine.info
+                val src = if (f != null && f.rate > 0) "FLAC ${f.bits}-bit / ${f.rate / 1000.0} kHz" else "FLAC"
+                val eqText = if (Engine.eq == 0) "none (bit-perfect)" else Engine.eqNames[Engine.eq]
+                Text(if (Engine.directInfo != null) "$src\n-> Android FLAC decoder (lossless)\n-> EQ: $eqText\n-> our USB driver, 32-bit, no Android mixer\n-> ${Usb.name}\nVolume: DAC hardware"
+                else "$src\n-> Android FLAC decoder\n-> EQ: $eqText\n-> Android audio, ${Engine.output}\nVolume: Android")
+            })
             Volume()
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), Arrangement.SpaceEvenly) {
                 IconButton({ view = if (view == 1) 0 else 1 }) { Icon(Icons.Rounded.Lyrics, "Lyrics", tint = if (view == 1) Accent else Dim) }
+                IconButton({ Engine.toggleFav(t) }) { Icon(if (t.uri.toString() in Engine.favs) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favorite", tint = if (t.uri.toString() in Engine.favs) Accent else Dim) }
+                IconButton({ path = true }) { Icon(Icons.Rounded.Route, "Signal path", tint = if (Engine.directInfo != null) Accent else Dim) }
                 Box {
                     IconButton({ timerMenu = true }) { Icon(Icons.Rounded.Bedtime, "Sleep timer", tint = if (Engine.timer > 0) Accent else Dim) }
                     DropdownMenu(timerMenu, { timerMenu = false }) {
@@ -377,11 +405,14 @@ fun Volume() {
     val max = remember { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
     var v by remember { mutableStateOf(am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max) }
     LaunchedEffect(Unit) { while (true) { delay(700); v = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max } }
+    val direct = Engine.directInfo != null
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.VolumeDown, null, tint = Dim)
-        Slider(v, { v = it; am.setStreamVolume(AudioManager.STREAM_MUSIC, (it * max).toInt(), 0) }, Modifier.weight(1f).padding(horizontal = 8.dp),
+        Slider(if (direct) Engine.directVolume else v,
+            { if (direct) Engine.setDirectVolume(it) else { v = it; am.setStreamVolume(AudioManager.STREAM_MUSIC, (it * max).toInt(), 0) } },
+            Modifier.weight(1f).padding(horizontal = 8.dp),
             colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White.copy(alpha = .8f)))
-        Icon(Icons.Rounded.VolumeUp, null, tint = Dim)
+        if (direct) Text(Usb.dbText(Engine.directVolume), color = Dim, fontSize = 12.sp) else Icon(Icons.Rounded.VolumeUp, null, tint = Dim)
     }
 }
 
