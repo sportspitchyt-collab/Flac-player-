@@ -28,6 +28,8 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
     private var dspVer = -1
     private var rgCur = 1.0
     private val dsp = Dsp()
+    private val bass = BassDsp()
+    private var bassVer = -1
     private val tmp = IntArray(2 * 2048)
 
     private fun wantDirect() = Engine.directWanted && Usb.ready(ctx)
@@ -45,7 +47,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
             val err = Usb.open(ctx, inputFormat.sampleRate)
             if (err == null) {
                 direct = true; fmt = inputFormat; enc = e; ch = inputFormat.channelCount; hz = inputFormat.sampleRate
-                havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1; dsp.off(); clips = 0
+                havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1; dsp.off(); bassVer = -1; bass.off(); bass.prepare(hz); clips = 0
                 rgCur = 10.0.pow(Engine.rgNow / 20)
                 Native.pause(!playing)
                 val bits = when (e) { C.ENCODING_PCM_16BIT -> "16-bit"; C.ENCODING_PCM_24BIT -> "24-bit"; C.ENCODING_PCM_32BIT -> "32-bit"; else -> "24-bit+" }
@@ -63,7 +65,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
     override fun pause() { playing = false; if (direct) Native.pause(true); super.pause() }
 
     override fun flush() {
-        if (direct) { Native.flush(); havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1; dsp.clear() }
+        if (direct) { Native.flush(); havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1; bassVer = -1; dsp.clear(); bass.clear() }
         super.flush()
     }
 
@@ -121,6 +123,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
         if (Native.error() != 0) fail("USB error " + Native.error() + ". Direct USB turned off.")
         if (!havePts) { basePts = presentationTimeUs; written = 0; havePts = true }
         if (dspVer != Sound.version) { dspVer = Sound.version; setupDsp() }
+        if (bassVer != Bass.version) { bassVer = Bass.version; bass.setup(hz, Bass.chain) }
         val rgTarget = 10.0.pow(Engine.rgNow / 20)
         buffer.order(ByteOrder.LITTLE_ENDIAN)
         val bps = when (enc) { C.ENCODING_PCM_16BIT -> 2; C.ENCODING_PCM_24BIT -> 3; else -> 4 }
@@ -132,17 +135,20 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
             for (i in 0 until n) {
                 val v0 = readSample(buffer)
                 val v1 = if (ch == 2) readSample(buffer) else v0
-                if (dsp.active || ramp > 0 || rgCur != 1.0 || rgTarget != 1.0) {
+                if (dsp.active || bass.active || ramp > 0 || rgCur != 1.0 || rgTarget != 1.0) {
                     var d0 = v0 / 2147483648.0; var d1 = v1 / 2147483648.0
                     if (dsp.active) {
                         d0 = dsp.run(d0, 0); d1 = dsp.run(d1, 1)
-                        dsp.crossfeed(d0, d1); d0 = dsp.outL; d1 = dsp.outR
                     }
+                    if (bass.active) { bass.process(d0, d1); d0 = bass.outL; d1 = bass.outR }
+                    if (dsp.active) { dsp.crossfeed(d0, d1); d0 = dsp.outL; d1 = dsp.outR }
                     rgCur += (rgTarget - rgCur) * 0.0005
                     if (Math.abs(rgTarget - rgCur) < 1e-6) rgCur = rgTarget
                     var g = rgCur
                     if (ramp > 0) { g *= (2048 - ramp) / 2048.0; ramp-- }
-                    tmp[2 * i] = q(d0 * g); tmp[2 * i + 1] = q(d1 * g)
+                    d0 *= g; d1 *= g
+                    if (dsp.active || bass.active) { bass.limit(d0, d1); d0 = bass.outL; d1 = bass.outR }
+                    tmp[2 * i] = q(d0); tmp[2 * i + 1] = q(d1)
                 } else { tmp[2 * i] = v0; tmp[2 * i + 1] = v1 }
             }
             val w = Native.write(tmp, 0, n)

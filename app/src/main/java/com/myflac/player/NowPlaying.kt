@@ -66,6 +66,7 @@ fun AudioInfo(close: () -> Unit) {
         "Output bit depth" to (if (direct) "32-bit USB slot, source ${t?.bits?.takeIf { it > 0 } ?: "?"}-bit left-aligned" else "not available"),
         "Playback mode" to Engine.badge().first,
         "Processing" to (if (Sound.dspActive) "EQ / bass / balance / crossfeed active" else "none"),
+        "Bass enhancer" to (if (Bass.running()) Bass.modeNames[Bass.mode] + ", level lowered %.1f dB, limiter hits %d".format(Bass.headroomDb, Bass.limited) else if (Bass.on) "on, but only works in Direct USB" else "off"),
         "ReplayGain applied" to (if (Engine.rgNowState != 0.0) "%+.1f dB (%s)".format(Engine.rgNowState, if (Engine.rgMode == 2) "album" else "track") else if (Engine.rgMode == 0) "off" else "none (no tag in this file)"),
         "Crossfeed" to listOf("off", "light", "medium", "strong")[Sound.cross],
         "Clipped samples" to (if (direct) DirectSink.clips.toString() else "n/a"),

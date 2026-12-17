@@ -75,6 +75,8 @@ object Engine {
         rgMode = p.getInt("rg", 0)
         Usb.volume = directVolume
         Sound.init(app)
+        Bass.init(app)
+        Bass.onChanged = { }
         Sound.onChanged = { h.removeCallbacks(reapplyFx); h.postDelayed(reapplyFx, 400) }
         Library.init(app)
         val factory = object : DefaultRenderersFactory(app) {
@@ -278,7 +280,7 @@ object Engine {
 
     fun setRg(m: Int) { rgMode = m; prefs().edit().putInt("rg", m).apply(); updateRg() }
 
-    fun processing() = Sound.dspActive || rgNowState != 0.0
+    fun processing() = Sound.dspActive || Bass.running() || rgNowState != 0.0
 
     fun setTheme(m: Int) { themeMode = m; prefs().edit().putInt("theme", m).apply() }
     fun releaseAll() { player.stop(); clearBitPerfect() }

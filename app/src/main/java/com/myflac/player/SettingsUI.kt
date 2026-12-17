@@ -80,6 +80,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Row2(Icons.Rounded.Refresh, "Library Scanning", if (Library.scanning) "Scanning..." else "Last scan: ${Library.lastScan}", { go("scan") }) }
             item { Row2(Icons.Rounded.PlayCircle, "Playback Settings", "Sleep timer, gapless, audio focus", { go("playback") }) }
             item { Row2(Icons.Rounded.Tune, "Equalizer and Sound", Sound.profileNames[Sound.profile] + if (Sound.dspActive) " (DSP on)" else "", { go("sound") }) }
+            item { Row2(Icons.Rounded.GraphicEq, "Bass Enhancer", if (Bass.on) Bass.modeNames[Bass.mode] + " " + Bass.intensity + "%" else "Off", { go("bass") }) }
             item { Row2(Icons.Rounded.Palette, "Appearance", listOf("Dark", "Light", "Follow system")[Engine.themeMode], { go("appearance") }) }
             item { Row2(Icons.Rounded.Info, "About", "FLAC Music Player 8.0", { go("about") }) }
         }
@@ -129,6 +130,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Row2(Icons.Rounded.Notifications, "Notification and lock screen", "Media controls and headset buttons work while playing.") }
         }
         "sound" -> SoundPage(back)
+        "bass" -> BassPage(back)
         "appearance" -> Page("Appearance", back) {
             item { Opt(Engine.themeMode == 0, "Dark") { Engine.setTheme(0) } }
             item { Opt(Engine.themeMode == 1, "Light") { Engine.setTheme(1) } }
@@ -275,5 +277,44 @@ private fun SoundPage(back: () -> Unit) {
         }
         item { TextButton({ Sound.resetAll() }, Modifier.padding(horizontal = 12.dp)) { Text("Reset all sound settings") } }
         item { Spacer(Modifier.height(40.dp)) }
+    }
+}
+
+@Composable
+private fun BassPage(back: () -> Unit) {
+    var saveName by remember { mutableStateOf("") }
+    Page("Bass Enhancer", back) {
+        item { Row2(Icons.Rounded.GraphicEq, "Bass Enhancer", if (Bass.on) "On" else "Off", null) { Switch(Bass.on, { Bass.useOn(it) }) } }
+        item { Note(if (!Engine.directWanted) "Works only in Direct USB. Turn Direct USB on in DAC Management." else if (Bass.on) "Active. This is digital processing, so output is NOT bit-perfect. Level is lowered ${"%.1f".format(Bass.headroomDb)} dB to avoid clipping, and a peak limiter guards the output." else "Off. No bass processing is done and bit-perfect output is not affected.") }
+        item { Label("Presets") }
+        item { Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Bass.builtIn.take(2).forEach { p -> FilterChip(Bass.presetName == p.name, { Bass.apply(p) }, { Text(p.name, fontSize = 12.sp) }) } } }
+        item { Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Bass.builtIn.drop(2).forEach { p -> FilterChip(Bass.presetName == p.name, { Bass.apply(p) }, { Text(p.name, fontSize = 12.sp) }) } } }
+        items(Bass.userPresets.size) { i ->
+            val p = Bass.userPresets[i]
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ Bass.apply(p) }) { Text(p.name) }
+                TextButton({ Bass.deletePreset(p.name) }) { Text("Delete", color = Pal.dim) }
+            }
+        }
+        item { Label("Mode") }
+        item { Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Bass.modeNames.forEachIndexed { i, n -> FilterChip(Bass.mode == i, { Bass.putMode(i) }, { Text(n.removeSuffix(" Bass"), fontSize = 12.sp) }) } } }
+        item { Note(listOf("Parametric low-frequency boost with controlled gain.", "Adds harmonics of the deep bass so it is heard on drivers that cannot reproduce very low notes. Stereo image is untouched.", "Boosts mid-bass and kick-drum attacks.")[Bass.mode]) }
+        item { Label("Intensity and tuning") }
+        item { Slide("Intensity", Bass.intensity.toFloat(), 0f..100f, "${Bass.intensity}%") { Bass.putIntensity(it.toInt()) } }
+        item { Slide("Frequency", Bass.freq.toFloat(), 20f..100f, "${Bass.freq} Hz") { Bass.putFreq(it.toInt()) } }
+        item { Slide("Bandwidth Q", Bass.q, 0.3f..2.5f, "%.2f".format(Bass.q)) { Bass.putQ(it) } }
+        item { Label("Sub-bass") }
+        item { Slide("All sub", Bass.sub, -6f..6f, "%+.1f dB".format(Bass.sub)) { Bass.putSub(it) } }
+        for (i in 0..2) item { Slide(Bass.rangeNames[i], Bass.gains[i], -6f..6f, "%+.1f".format(Bass.gains[i])) { Bass.putGain(i, it) } }
+        item { Label("Mid-bass") }
+        item { Slide("All mid", Bass.mid, -6f..6f, "%+.1f dB".format(Bass.mid)) { Bass.putMid(it) } }
+        for (i in 3..5) item { Slide(Bass.rangeNames[i], Bass.gains[i], -6f..6f, "%+.1f".format(Bass.gains[i])) { Bass.putGain(i, it) } }
+        item { Label("Save current settings as a preset") }
+        item { Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(saveName, { saveName = it }, Modifier.weight(1f), singleLine = true, label = { Text("Preset name") })
+            TextButton({ Bass.savePreset(saveName); saveName = "" }) { Text("Save") }
+        } }
+        item { TextButton({ Bass.reset() }, Modifier.padding(horizontal = 12.dp)) { Text("Reset to default") } }
+        item { Note("Order: preamp, equalizer, bass enhancer, crossfeed, ReplayGain, peak limiter, USB DAC. Settings are remembered. When the enhancer is off it costs no processing.") }
     }
 }
