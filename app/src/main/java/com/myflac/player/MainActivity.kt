@@ -409,7 +409,7 @@ fun Volume() {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.VolumeDown, null, tint = Dim)
         Slider(if (direct) Engine.directVolume else v,
-            { if (direct) Engine.setDirectVolume(it) else { v = it; am.setStreamVolume(AudioManager.STREAM_MUSIC, (it * max).toInt(), 0) } },
+            { if (direct) Engine.changeDirectVolume(it) else { v = it; am.setStreamVolume(AudioManager.STREAM_MUSIC, (it * max).toInt(), 0) } },
             Modifier.weight(1f).padding(horizontal = 8.dp),
             colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White.copy(alpha = .8f)))
         if (direct) Text(Usb.dbText(Engine.directVolume), color = Dim, fontSize = 12.sp) else Icon(Icons.Rounded.VolumeUp, null, tint = Dim)

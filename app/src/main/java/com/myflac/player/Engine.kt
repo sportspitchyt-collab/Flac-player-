@@ -61,7 +61,7 @@ object Engine {
         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build()
     private fun prefs() = app.getSharedPreferences("p", 0)
 
-    fun setDirectInfo(s: String?) { h.post { directInfo = s } }
+    fun postDirectInfo(s: String?) { h.post { directInfo = s } }
     fun notify(s: String) { h.post { notice = s } }
     fun directBroken(s: String) { h.post { directWanted = false; directInfo = null; notice = s; prefs().edit().putBoolean("direct", false).apply() } }
 
@@ -206,7 +206,7 @@ object Engine {
         route(info)
     }
 
-    fun setDirectVolume(f: Float) {
+    fun changeDirectVolume(f: Float) {
         directVolume = f
         Usb.volume = f
         prefs().edit().putFloat("dvol", f).apply()

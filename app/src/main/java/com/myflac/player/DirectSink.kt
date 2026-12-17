@@ -37,7 +37,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
         val e = inputFormat.pcmEncoding
         val ok = wantDirect() && inputFormat.channelCount in 1..2 && inputFormat.sampleRate in 8000..384000 &&
             (e == C.ENCODING_PCM_16BIT || e == C.ENCODING_PCM_24BIT || e == C.ENCODING_PCM_32BIT || e == C.ENCODING_PCM_FLOAT)
-        if (direct && !ok) { Usb.close(); direct = false; Engine.setDirectInfo(null) }
+        if (direct && !ok) { Usb.close(); direct = false; Engine.postDirectInfo(null) }
         if (ok) {
             val err = Usb.open(ctx, inputFormat.sampleRate)
             if (err == null) {
@@ -45,11 +45,11 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
                 havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1
                 Native.pause(!playing)
                 val bits = when (e) { C.ENCODING_PCM_16BIT -> "16-bit"; C.ENCODING_PCM_24BIT -> "24-bit"; C.ENCODING_PCM_32BIT -> "32-bit"; else -> "24-bit+" }
-                Engine.setDirectInfo("DIRECT USB  ·  $bits / ${hz / 1000.0} kHz  ·  ${Usb.name}")
+                Engine.postDirectInfo("DIRECT USB  ·  $bits / ${hz / 1000.0} kHz  ·  ${Usb.name}")
                 return
             }
             direct = false
-            Engine.setDirectInfo(null)
+            Engine.postDirectInfo(null)
             Engine.notify("Direct USB failed: $err. Using Android output.")
         }
         super.configure(inputFormat, specifiedBufferSize, outputChannels)
@@ -64,12 +64,12 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
     }
 
     override fun reset() {
-        if (direct) { Usb.close(); direct = false; Engine.setDirectInfo(null) }
+        if (direct) { Usb.close(); direct = false; Engine.postDirectInfo(null) }
         super.reset()
     }
 
     override fun release() {
-        if (direct) { Usb.close(); direct = false; Engine.setDirectInfo(null) }
+        if (direct) { Usb.close(); direct = false; Engine.postDirectInfo(null) }
         super.release()
     }
 
