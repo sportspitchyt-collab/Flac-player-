@@ -9,7 +9,6 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.min
-import kotlin.math.rint
 
 /** Sends decoded PCM straight to the USB DAC (our own driver) when Direct USB is on, otherwise behaves like the normal Android sink. */
 class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSink(base) {
@@ -117,13 +116,13 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
                             (lo or (mid shl 8) or (hi shl 16)) shl 8
                         }
                         C.ENCODING_PCM_32BIT -> buffer.getInt()
-                        else -> rint(buffer.getFloat().toDouble() * 2147483648.0).coerceIn(-2147483648.0, 2147483647.0).toInt()
+                        else -> Math.rint(buffer.getFloat().toDouble() * 2147483648.0).coerceIn(-2147483648.0, 2147483647.0).toInt()
                     }
                     if (dsp.active || ramp > 0) {
                         var d = v / 2147483648.0
                         if (dsp.active) d = dsp.run(d, c)
                         if (ramp > 0) d *= (2048 - ramp) / 2048.0
-                        v = rint(d * 2147483648.0).coerceIn(-2147483648.0, 2147483647.0).toInt()
+                        v = Math.rint(d * 2147483648.0).coerceIn(-2147483648.0, 2147483647.0).toInt()
                     }
                     tmp[2 * i + c] = v
                 }
