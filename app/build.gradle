@@ -10,7 +10,7 @@ android {
         applicationId 'com.myflac.player'
         minSdk 34
         targetSdk 34
-        versionCode 15
+        versionCode 16
         versionName '8.0'
     }
     externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt' } }

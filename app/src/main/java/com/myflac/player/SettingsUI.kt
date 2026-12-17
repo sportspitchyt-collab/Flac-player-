@@ -159,7 +159,14 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
 private fun FoldersPage(back: () -> Unit) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) Library.addFolder(u) }
     var remove by remember { mutableStateOf<MusicFolder?>(null) }
+    var subs by remember { mutableStateOf<MusicFolder?>(null) }
     Page("Music Folders", back) {
+        item { Label("Leave out") }
+        item { Row2(Icons.Rounded.MicOff, "Call recordings and voice notes", "Hides files in recorder, call, voice and WhatsApp audio folders or named like recordings. Ringtone, alarm and notification folders too.", null) { Switch(Library.skipRec, { Library.changeSkipRec(it) }) } }
+        item { Row2(Icons.Rounded.Timer, "Short audio files", "Hides songs shorter than ${Library.minSeconds} seconds", null) { Switch(Library.skipShort, { Library.changeSkipShort(it) }) } }
+        if (Library.skipShort) item { Slide("Minimum", Library.minSeconds.toFloat(), 5f..120f, "${Library.minSeconds} s") { Library.changeMinSeconds((it / 5).toInt() * 5) } }
+        item { Note("${Library.hidden} files are hidden by these rules. Your files are not touched. Switch a rule off to see them again.") }
+        item { Label("Folders") }
         item { Row2(Icons.Rounded.CreateNewFolder, "Add folder", "Internal storage, SD card or USB storage. Tap and pick a folder.", { pick.launch(null) }) }
         if (Library.scanning) item { Note("Scanning...\n" + Library.progress, Accent) }
         if (Library.folders.isEmpty()) item { Note("No folders yet.") }
@@ -168,6 +175,7 @@ private fun FoldersPage(back: () -> Unit) {
                 Text(f.name, color = Pal.fg, fontWeight = FontWeight.Bold)
                 Text(if (f.error != null) f.error else "${f.count} audio files", color = if (f.error != null) Color(0xFFF87171) else Pal.dim, fontSize = 13.sp)
                 Row {
+                    TextButton({ subs = f }, enabled = !Library.scanning) { Text("Subfolders") }
                     TextButton({ Library.scan(f.uri) }, enabled = !Library.scanning) { Text("Refresh") }
                     TextButton({ remove = f }) { Text("Remove") }
                 }
@@ -175,6 +183,7 @@ private fun FoldersPage(back: () -> Unit) {
         }
         item { Note("Removing a folder only removes it from this app's library. Your files are never deleted.") }
     }
+    subs?.let { f -> SubfolderDialog(f) { subs = null } }
     remove?.let { f -> AlertDialog({ remove = null }, title = { Text("Remove folder?") }, text = { Text("${f.name}\nOnly the library entry is removed. Your files stay where they are.") },
         confirmButton = { TextButton({ Library.removeFolder(f.uri); remove = null }) { Text("Remove") } }, dismissButton = { TextButton({ remove = null }) { Text("Cancel") } }) }
 }
@@ -317,4 +326,28 @@ private fun BassPage(back: () -> Unit) {
         item { TextButton({ Bass.reset() }, Modifier.padding(horizontal = 12.dp)) { Text("Reset to default") } }
         item { Note("Order: preamp, equalizer, bass enhancer, crossfeed, ReplayGain, peak limiter, USB DAC. Settings are remembered. When the enhancer is off it costs no processing.") }
     }
+}
+
+@Composable
+private fun SubfolderDialog(f: MusicFolder, close: () -> Unit) {
+    var list by remember { mutableStateOf<List<Triple<String, Int, String>>?>(null) }
+    var off by remember { mutableStateOf(Library.excluded[f.uri] ?: emptySet()) }
+    LaunchedEffect(f.uri) { Library.subfolders(Uri.parse(f.uri)) { list = it } }
+    AlertDialog(close, title = { Text("Subfolders in ${f.name}") },
+        text = {
+            val l = list
+            if (l == null) Text("Reading folders...")
+            else if (l.isEmpty()) Text("This folder has no subfolders.")
+            else LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                item { Text("Tick the subfolders to include. Unticking a folder also leaves out everything inside it.", color = Pal.dim, fontSize = 12.sp) }
+                items(l) { (id, depth, name) ->
+                    Row(Modifier.fillMaxWidth().padding(start = (depth * 16).dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(id !in off, { on -> off = if (on) off - id else off + id })
+                        Text(name, color = Pal.fg, fontSize = 14.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ Library.setExcluded(f.uri, off); close() }) { Text("Save and rescan") } },
+        dismissButton = { TextButton(close) { Text("Cancel") } })
 }

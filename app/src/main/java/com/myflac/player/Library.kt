@@ -31,6 +31,12 @@ object Library {
     var lastScan by mutableStateOf("Never")
     var hideDupes by mutableStateOf(true)
     var autoScan by mutableStateOf(true)
+    var skipRec by mutableStateOf(true)
+    var skipShort by mutableStateOf(true)
+    var minSeconds by mutableStateOf(30)
+    var hidden by mutableStateOf(0)
+    /** Folder tree uri -> ids of sub-folders the user switched off. */
+    var excluded by mutableStateOf(mapOf<String, Set<String>>())
     var playlists by mutableStateOf(listOf<Pair<String, List<String>>>())
     var history by mutableStateOf(listOf<String>())
     var favs by mutableStateOf(setOf<String>())
@@ -43,6 +49,11 @@ object Library {
         val p = prefs()
         hideDupes = p.getBoolean("hideDupes", true)
         autoScan = p.getBoolean("autoScan", true)
+        skipRec = p.getBoolean("skipRec", true); skipShort = p.getBoolean("skipShort", true); minSeconds = p.getInt("minSec", 30)
+        try {
+            val o = JSONObject(p.getString("excl", "{}")!!)
+            excluded = o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } }
+        } catch (_: Exception) {}
         lastScan = p.getString("lastScan", "Never") ?: "Never"
         favs = p.getStringSet("favs", emptySet())!!.toSet()
         history = (p.getString("history", "") ?: "").split("\n").filter { it.isNotEmpty() }
@@ -99,18 +110,62 @@ object Library {
     }
 
     fun changeHideDupes(v: Boolean) { hideDupes = v; prefs().edit().putBoolean("hideDupes", v).apply(); assign(all) }
+    fun changeSkipRec(v: Boolean) { skipRec = v; prefs().edit().putBoolean("skipRec", v).apply(); assign(all) }
+    fun changeSkipShort(v: Boolean) { skipShort = v; prefs().edit().putBoolean("skipShort", v).apply(); assign(all) }
+    fun changeMinSeconds(v: Int) { minSeconds = v; prefs().edit().putInt("minSec", v).apply(); assign(all) }
+
+    private val recWords = listOf("call recording", "callrecord", "call_record", "call rec", "/recorder", "/recordings", "voice recorder", "voicerecorder", "voice note",
+        "whatsapp voice", "whatsapp audio", "ptt-", "/voice", "sound recorder", "/ringtones", "/notifications", "/alarms", "/ringtone", "/notification")
+    private val recNames = listOf("recording", "voice_", "voice 0", "call_", "call recording", "ptt-", "aud-", "rec_", "new recording")
+
+    /** Call recordings, voice notes, ringtones: judged by folder and file name only, so nothing is guessed from the sound itself. */
+    fun isNoise(t: Track): Boolean {
+        val path = ("/" + t.dir + "/").lowercase()
+        if (recWords.any { path.contains(it) }) return true
+        val n = t.title.lowercase(); val f = t.uri.substringAfterLast("%2F").lowercase()
+        return recNames.any { n.startsWith(it) || f.startsWith(it) }
+    }
+
+    fun setExcluded(tree: String, ids: Set<String>) {
+        excluded = excluded + (tree to ids)
+        val o = JSONObject(); excluded.forEach { (k, v) -> o.put(k, JSONArray(v.toList())) }
+        prefs().edit().putString("excl", o.toString()).apply()
+        scan(tree)
+    }
+
+    /** Lists the sub-folders (depth-first) of a music folder as (document id, depth, name). */
+    fun subfolders(tree: Uri, done: (List<Triple<String, Int, String>>) -> Unit) {
+        thread {
+            val out = ArrayList<Triple<String, Int, String>>()
+            fun walk(id: String, depth: Int) {
+                try {
+                    app.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id),
+                        arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null, null, null)?.use {
+                        val kids = ArrayList<Pair<String, String>>()
+                        while (it.moveToNext()) if (it.getString(2) == Document.MIME_TYPE_DIR) kids.add(it.getString(0) to (it.getString(1) ?: ""))
+                        kids.sortedBy { k -> k.second.lowercase() }.forEach { k -> out.add(Triple(k.first, depth, k.second)); if (depth < 6) walk(k.first, depth + 1) }
+                    }
+                } catch (_: Exception) {}
+            }
+            walk(DocumentsContract.getTreeDocumentId(tree), 0)
+            h.post { done(out) }
+        }
+    }
+
     fun changeAutoScan(v: Boolean) { autoScan = v; prefs().edit().putBoolean("autoScan", v).apply() }
 
     private fun assign(list: List<Track>) {
         val sorted = list.sortedBy { it.title.lowercase() }
         all = sorted
         val seen = HashSet<String>(); val out = ArrayList<Track>(); var d = 0
-        for (t in sorted) {
+        val shown = sorted.filter { t -> !((skipRec && isNoise(t)) || (skipShort && t.durationMs in 1 until minSeconds * 1000L)) }
+        hidden = sorted.size - shown.size
+        for (t in shown) {
             val k = "${t.title.lowercase()}|${t.artist.lowercase()}|${t.album.lowercase()}|${t.durationMs / 1000}"
             if (seen.add(k)) out.add(t) else d++
         }
         dupes = d
-        tracks = if (hideDupes) out else sorted
+        tracks = if (hideDupes) out else shown
         byId = all.associateBy { it.id }
     }
 
@@ -133,7 +188,9 @@ object Library {
                 var n = 0
                 try {
                     val files = ArrayList<DocFile>(); val mimes = HashMap<String, String>()
+                    val skip = excluded[f.uri] ?: emptySet()
                     fun walk(id: String) {
+                        if (id in skip) return
                         val q = app.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id),
                             arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_SIZE), null, null, null)
                             ?: throw IllegalStateException("Folder is not readable")
