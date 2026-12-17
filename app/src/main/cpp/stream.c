@@ -6,6 +6,9 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <poll.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -18,7 +21,7 @@ int fake_ioctl(int fd, unsigned long req, void *arg);
 #define IOCTL ioctl
 #endif
 
-#define NURB 8
+#define NURB 16
 #define NPKT 16
 #define MAXF 48
 #define FB 8
@@ -27,6 +30,7 @@ struct slot { struct usbdevfs_urb *urb; int real; int gen; int busy; };
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t th;
 static int running, stopping, paused, failed, fd_, rate_, gen;
+static volatile int under;
 static int32_t *ring; static int cap, head, count, inflight;
 static int64_t played;
 static long acc;
@@ -50,6 +54,7 @@ static int submit(struct slot *s) {
         out[2 * i] = ring[2 * head]; out[2 * i + 1] = ring[2 * head + 1];
         head = (head + 1) % cap;
     }
+    if (!paused && take < frames) under++;
     count -= take; inflight += take;
     s->real = take; s->gen = gen;
     pthread_mutex_unlock(&mu);
@@ -62,14 +67,15 @@ static int submit(struct slot *s) {
 }
 
 static void *loop(void *x) {
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), -19);
     for (int i = 0; i < NURB; i++) if (submit(&slots[i]) < 0) { failed = errno ? errno : 1; break; }
     int idle = 0;
     while (!stopping && !failed) {
         struct usbdevfs_urb *r = NULL;
         if (IOCTL(fd_, USBDEVFS_REAPURBNDELAY, &r) < 0) {
             if (errno != EAGAIN) { failed = errno; break; }
-            if (++idle > 2000) { failed = ETIMEDOUT; break; }
-            usleep(500); continue;
+            if (++idle > 400) { failed = ETIMEDOUT; break; }
+            struct pollfd pf = { fd_, POLLOUT, 0 }; poll(&pf, 1, 3); continue;
         }
         idle = 0;
         struct slot *s = r->usercontext;
@@ -93,7 +99,7 @@ static void *loop(void *x) {
 
 int us_start(int fd, int rate) {
     if (running || rate <= 0 || rate > 384000) return -1;
-    fd_ = fd; rate_ = rate; stopping = failed = 0; paused = 1; acc = 0;
+    fd_ = fd; rate_ = rate; stopping = failed = 0; paused = 1; acc = 0; under = 0;
     cap = rate / 3; ring = malloc((size_t)cap * FB);
     head = count = inflight = 0; played = 0; gen++;
     for (int i = 0; i < NURB; i++) {
@@ -147,4 +153,5 @@ F(jlong, played)(JNIEnv *e, jclass c) { return us_played(); }
 F(jint, pending)(JNIEnv *e, jclass c) { return us_pending(); }
 F(jint, error)(JNIEnv *e, jclass c) { return us_error(); }
 F(jint, free)(JNIEnv *e, jclass c) { return us_free(); }
+F(jint, under)(JNIEnv *e, jclass c) { return under; }
 #endif

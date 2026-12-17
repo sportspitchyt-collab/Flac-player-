@@ -12,4 +12,5 @@ object Native {
     @JvmStatic external fun pending(): Int
     @JvmStatic external fun free(): Int
     @JvmStatic external fun error(): Int
+    @JvmStatic external fun under(): Int
 }

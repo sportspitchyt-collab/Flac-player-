@@ -2,6 +2,7 @@
 package com.myflac.player
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
@@ -65,13 +66,16 @@ class MainActivity : ComponentActivity() {
         Engine.init(this)
         enableEdgeToEdge()
         volumeControlStream = AudioManager.STREAM_MUSIC
-        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS, android.Manifest.permission.BLUETOOTH_CONNECT), 1)
+        Engine.onIntent(intent)
         controller = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
         setContent {
             Pal.dark = when (Engine.themeMode) { 0 -> true; 1 -> false; else -> isSystemInDarkTheme() }
             MaterialTheme(if (Pal.dark) darkColorScheme(primary = Accent, background = Color.Black, surface = Color.Black) else lightColorScheme(primary = Accent, background = Pal.bg, surface = Pal.bg)) { App() }
         }
     }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); Engine.onIntent(intent) }
+    override fun onResume() { super.onResume(); Engine.resync() }
     override fun onDestroy() {
         controller?.let { MediaController.releaseFuture(it) }
         super.onDestroy()
@@ -107,7 +111,10 @@ fun App() {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).statusBarsPadding()) {
                 val d = detail
-                AnimatedContent(tab to (d?.title), transitionSpec = { (fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 14 }) togetherWith fadeOut(tween(150)) }, label = "page") { (t, _) ->
+                AnimatedContent(tab to (d?.title), transitionSpec = {
+                    val dir = if (targetState.first >= initialState.first) 1 else -1
+                    (fadeIn(tween(280)) + slideInHorizontally(spring(dampingRatio = .9f, stiffness = 380f)) { dir * it / 6 }) togetherWith (fadeOut(tween(140)) + slideOutHorizontally(tween(220)) { -dir * it / 10 })
+                }, label = "page") { (t, _) ->
                     if (d != null) DetailScreen(d) { detail = null }
                     else when (t) {
                         0 -> Home({ detail = it }, { page = "settings"; pageBack = "" }, { pick.launch(null) })

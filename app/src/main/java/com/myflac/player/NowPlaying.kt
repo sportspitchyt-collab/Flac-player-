@@ -41,7 +41,7 @@ import kotlin.math.*
 
 fun toggle() {
     val p = Engine.player
-    if (p.isPlaying) p.pause() else { Engine.route(Engine.current); p.play() }
+    if (p.isPlaying) p.pause() else { Engine.route(Engine.current); Engine.resume() }
 }
 
 @Composable
@@ -69,6 +69,7 @@ fun AudioInfo(close: () -> Unit) {
         "Bass enhancer" to (if (Bass.running()) Bass.modeNames[Bass.mode] + ", level lowered %.1f dB, limiter hits %d".format(Bass.headroomDb, Bass.limited) else if (Bass.on) "on, but only works in Direct USB" else "off"),
         "ReplayGain applied" to (if (Engine.rgNowState != 0.0) "%+.1f dB (%s)".format(Engine.rgNowState, if (Engine.rgMode == 2) "album" else "track") else if (Engine.rgMode == 0) "off" else "none (no tag in this file)"),
         "Crossfeed" to listOf("off", "light", "medium", "strong")[Sound.cross],
+        "USB underruns" to (if (direct) Native.under().toString() + " (gaps in the stream)" else "n/a"),
         "Clipped samples" to (if (direct) DirectSink.clips.toString() else "n/a"),
         "Start of song" to (if (direct) "short fade-in (about 40 ms) after start or seek" else "n/a"))
     AlertDialog(close, confirmButton = { TextButton(close) { Text("Close") } }, title = { Text("Audio information") }, text = {
@@ -136,7 +137,7 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                 IconButton({ Engine.shuffle = !Engine.shuffle; Engine.player.shuffleModeEnabled = Engine.shuffle }) { Icon(Icons.Rounded.Shuffle, "Shuffle", tint = if (Engine.shuffle) Accent else Color.White.copy(alpha = .6f)) }
                 IconButton({ Engine.player.seekToPrevious() }, Modifier.size(56.dp)) { Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(44.dp), tint = Color.White) }
-                IconButton({ toggle() }, Modifier.size(72.dp)) { Icon(if (Engine.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", Modifier.size(62.dp), tint = Color.White) }
+                IconButton({ toggle() }, Modifier.size(72.dp)) { AnimatedContent(Engine.playing, transitionSpec = { (fadeIn(tween(180)) + scaleIn(initialScale = .6f)) togetherWith (fadeOut(tween(120)) + scaleOut(targetScale = .6f)) }, label = "pp") { p -> Icon(if (p) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", Modifier.size(62.dp), tint = Color.White) } }
                 IconButton({ Engine.player.seekToNext() }, Modifier.size(56.dp)) { Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(44.dp), tint = Color.White) }
                 IconButton({ Engine.repeatMode = (Engine.repeatMode + 2) % 3; Engine.player.repeatMode = Engine.repeatMode }) {
                     Icon(if (Engine.repeatMode == Player_REPEAT_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", tint = if (Engine.repeatMode != 0) Accent else Color.White.copy(alpha = .6f)) }
@@ -265,7 +266,7 @@ fun MiniPlayer(open: () -> Unit) {
             Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.fg)
             Text(Engine.badge().first, maxLines = 1, color = Pal.dim, fontSize = 10.sp)
         }
-        IconButton({ toggle() }) { Icon(if (Engine.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", tint = Pal.fg) }
+        IconButton({ toggle() }) { AnimatedContent(Engine.playing, transitionSpec = { (fadeIn(tween(160)) + scaleIn(initialScale = .6f)) togetherWith (fadeOut(tween(100)) + scaleOut(targetScale = .6f)) }, label = "mpp") { p -> Icon(if (p) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", tint = Pal.fg) } }
         IconButton({ Engine.player.seekToNext() }) { Icon(Icons.Rounded.SkipNext, "Next", tint = Pal.fg) }
     }
 }

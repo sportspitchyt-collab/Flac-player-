@@ -75,7 +75,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
     when (page) {
         "settings" -> Page("Settings", back) {
             item { Row2(Icons.Rounded.Speaker, "Audio Output", Engine.badge().first, { go("audio") }) }
-            item { Row2(Icons.Rounded.Usb, "DAC Management", if (Usb.present(c)) "Audiocular Spark detected" else "No DAC detected", { go("dac") }) }
+            item { Row2(Icons.Rounded.Usb, "DAC Management", if (Engine.usbPresent) "Audiocular Spark detected" else "No DAC detected", { go("dac") }) }
             item { Row2(Icons.Rounded.Folder, "Music Folders", "${Library.folders.size} folders, ${Library.tracks.size} songs", { go("folders") }) }
             item { Row2(Icons.Rounded.Refresh, "Library Scanning", if (Library.scanning) "Scanning..." else "Last scan: ${Library.lastScan}", { go("scan") }) }
             item { Row2(Icons.Rounded.PlayCircle, "Playback Settings", "Sleep timer, gapless, audio focus", { go("playback") }) }
@@ -101,13 +101,14 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Note("Direct mode sends music to the Spark with our own driver and skips Android's mixer. Volume then controls the Spark itself. Android's own bit-perfect path is used only when Direct USB is off, and only for 16-bit files.") }
         }
         "dac" -> Page("DAC Management", back) {
-            val d = Usb.find(c)
+            val d = if (Engine.usbPresent) Usb.find(c) else null
             item { Row2(Icons.Rounded.Usb, if (d != null) (d.productName ?: "USB audio device") else "No DAC detected", if (d != null) "%04x:%04x".format(d.vendorId, d.productId) else "Plug the DAC in") }
             if (d != null) {
                 item { Row2(Icons.Rounded.Key, "USB permission", if (Usb.ready(c)) "Granted" else "Not granted. Tap to ask", { Usb.ask(c) }) }
                 item { Row2(Icons.Rounded.Speed, "Rates reported by Android", (c.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET || it.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE }?.sampleRates?.sorted()?.joinToString(", ") { "${it / 1000.0}" } ?: "none") + " kHz") }
                 item { Row2(Icons.Rounded.Refresh, "Reconnect DAC", "Restart the USB connection", { Usb.close(); Engine.reapply(null); Engine.notice = "DAC connection restarted." }) }
             }
+            item { Row2(Icons.Rounded.Usb, "Switch to the DAC automatically", "When the Spark is plugged in, ask for access and turn Direct USB on by itself", null) { Switch(Engine.autoDac, { Engine.changeAutoDac(it) }) } }
             item { Row2(Icons.Rounded.CheckCircle, "Direct driver status", Engine.directInfo ?: "Not streaming") }
             item { Label("DAC volume (Direct USB)") }
             item { Slide("Volume", Engine.directVolume, 0f..1f, Usb.dbText(Engine.directVolume)) { Engine.changeDirectVolume(it) } }
@@ -126,6 +127,8 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Label("Sleep timer") }
             item { Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(0, 15, 30, 45, 60).forEach { m -> FilterChip(Engine.timer == m, { Engine.sleepIn(m) }, { Text(if (m == 0) "Off" else "$m min") }) } } }
             item { Row2(Icons.Rounded.SkipNext, "Gapless playback", "On. Songs in the same format join without a gap. A change of sample rate adds a short gap while the DAC switches.") }
+            item { Row2(Icons.Rounded.Bluetooth, "Current output", Engine.outNow) }
+            item { Note("Bluetooth, wired and phone speaker play through Android's normal output, and the equalizer works there. Bluetooth compresses the audio, so it is never lossless or bit-perfect. Direct USB is used only when the Spark is connected and allowed.") }
             item { Row2(Icons.Rounded.Headphones, "Audio focus", "Handled automatically. Calls and other apps pause the music, and unplugging pauses it.") }
             item { Row2(Icons.Rounded.Notifications, "Notification and lock screen", "Media controls and headset buttons work while playing.") }
         }

@@ -24,6 +24,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -119,7 +122,7 @@ fun TrackRow(t: Track, onClick: () -> Unit, onRemove: (() -> Unit)? = null) {
     val on = Engine.current?.id == t.id
     var menu by remember { mutableStateOf(false) }
     var add by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(20.dp, 6.dp, 4.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().bounce(onClick).padding(20.dp, 6.dp, 4.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Cover(t.uri, Modifier.size(52.dp), 128, 8.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (on) Accent else Pal.fg, fontSize = 16.sp)
@@ -142,15 +145,23 @@ fun TrackRow(t: Track, onClick: () -> Unit, onRemove: (() -> Unit)? = null) {
 
 @Composable
 fun AlbumCard(name: String, t: Track, modifier: Modifier, onClick: () -> Unit) {
-    Column(modifier.clickable(onClick = onClick)) {
+    Column(modifier.bounce(onClick)) {
         Cover(t.uri, Modifier.fillMaxWidth().aspectRatio(1f), 384, 12.dp)
         Text(name, Modifier.padding(top = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.fg, fontSize = 14.sp)
         Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.dim, fontSize = 12.sp)
     }
 }
 
+/** Springy press feedback: the item shrinks slightly under the finger and bounces back. */
+fun Modifier.bounce(onClick: () -> Unit): Modifier = composed {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val s by animateFloatAsState(if (pressed) .95f else 1f, spring(dampingRatio = .5f, stiffness = 520f), label = "bounce")
+    this.scale(s).clickable(src, LocalIndication.current, onClick = onClick)
+}
+
 @Composable
-fun TrackCard(t: Track, onClick: () -> Unit) = Column(Modifier.width(150.dp).clickable(onClick = onClick)) {
+fun TrackCard(t: Track, onClick: () -> Unit) = Column(Modifier.width(150.dp).bounce(onClick)) {
     Cover(t.uri, Modifier.size(150.dp), 320, 12.dp)
     Text(t.title, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.fg, fontSize = 14.sp)
     Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.dim, fontSize = 12.sp)

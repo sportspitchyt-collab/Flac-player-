@@ -49,6 +49,9 @@ object Engine {
     var rgMode by mutableStateOf(0)
     var rgNowState by mutableStateOf(0.0)
     @Volatile var rgNow = 0.0
+    var usbPresent by mutableStateOf(false)
+    var autoDac by mutableStateOf(true)
+    var outNow by mutableStateOf("")
     var abA by mutableStateOf<Long?>(null)
     var abB by mutableStateOf<Long?>(null)
     private var fx: DynamicsProcessing? = null
@@ -73,6 +76,7 @@ object Engine {
         directVolume = p.getFloat("dvol", 0.15f)
         themeMode = p.getInt("theme", 0)
         rgMode = p.getInt("rg", 0)
+        autoDac = p.getBoolean("autoDac", true)
         Usb.volume = directVolume
         Sound.init(app)
         Bass.init(app)
@@ -90,13 +94,19 @@ object Engine {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) { changed() }
-            override fun onPlayerError(error: PlaybackException) { output = "Error: " + error.errorCodeName; notice = "Playback error: " + error.errorCodeName }
+            override fun onPlayerError(error: PlaybackException) {
+                output = "Error: " + error.errorCodeName; notice = "Playback error: " + error.errorCodeName
+                // A broken Direct USB stream falls back to Android output and carries on from the same spot
+                if (error.cause is AudioSink.WriteException || error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED)
+                    h.postDelayed({ if (player.mediaItemCount > 0) reapply(true) }, 500)
+            }
         })
         val usbFilter = IntentFilter().apply { addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED); addAction(UsbManager.ACTION_USB_DEVICE_DETACHED) }
         val rx = object : BroadcastReceiver() {
             override fun onReceive(context: Context, i: Intent) {
                 when (i.action) {
                     UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                        h.post { refreshOutputs() }
                         val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
                         if (d != null && d.vendorId == 0x3302 && d.productId == 0x33a7) {
                             if (player.isPlaying) player.pause()
@@ -107,18 +117,59 @@ object Engine {
                     }
                     UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                         val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
-                        if (d != null && d.vendorId == 0x3302 && d.productId == 0x33a7 && directWanted) {
-                            if (Usb.ready(app)) { notice = "Spark reconnected."; if (player.mediaItemCount > 0) reapply(false) }
-                            else { Usb.ask(app); notice = "Spark connected. Allow USB access to use Direct USB." }
-                        }
+                        usbPresent = Usb.present(app)
+                        if (d != null && d.vendorId == 0x3302 && d.productId == 0x33a7) onSparkAttached()
                     }
-                    "com.myflac.player.USB" -> if (directWanted && Usb.ready(app)) { notice = "USB access granted."; if (player.mediaItemCount > 0) reapply(false) }
+                    "com.myflac.player.USB" -> if ((directWanted || autoDac) && Usb.ready(app)) { notice = "USB access granted."; useDac() }
                 }
             }
         }
         app.registerReceiver(rx, usbFilter, Context.RECEIVER_EXPORTED)
         app.registerReceiver(rx, IntentFilter("com.myflac.player.USB"), Context.RECEIVER_NOT_EXPORTED)
+        am.registerAudioDeviceCallback(object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { refreshOutputs(); route(current) }
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { refreshOutputs(); route(current) }
+        }, h)
+        refreshOutputs()
         applyAndroidEq()
+    }
+
+    fun refreshOutputs() { usbPresent = Usb.present(app); outNow = outputDevice() }
+
+    /** Plugging in the Spark: ask for access if needed, then switch to Direct USB when automatic mode is on. */
+    fun onSparkAttached() {
+        refreshOutputs()
+        if (!autoDac && !directWanted) { notice = "Spark connected."; return }
+        if (!Usb.ready(app)) { Usb.ask(app); notice = "Spark connected. Allow USB access to use it directly."; return }
+        notice = "Spark connected."
+        useDac()
+    }
+
+    private fun useDac() {
+        directWanted = true
+        prefs().edit().putBoolean("direct", true).apply()
+        applyAndroidEq()
+        reapply(null)
+        refreshOutputs()
+    }
+
+    fun onIntent(i: Intent?) { if (i?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) onSparkAttached() }
+
+    fun changeAutoDac(v: Boolean) { autoDac = v; prefs().edit().putBoolean("autoDac", v).apply() }
+
+    /** Called when the app comes back to the front. Brings the screen back in line with the player. */
+    fun resync() {
+        playing = player.isPlaying
+        refreshOutputs()
+        if (player.mediaItemCount > 0 && current == null) changed()
+    }
+
+    /** Play, also recovering a player that stopped after an error or reached the end. */
+    fun resume() {
+        if (player.mediaItemCount == 0) return
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        else if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+        player.play()
     }
 
     private fun item(t: Track) = MediaItem.Builder().setUri(t.uri).setMediaId(t.id)
@@ -199,6 +250,7 @@ object Engine {
     fun route(t: Track?) {
         clearBitPerfect()
         if (directReady) { output = "Direct USB"; return }
+        if (isBt()) { output = "Bluetooth"; return }
         val d = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE }
         output = when {
@@ -224,16 +276,30 @@ object Engine {
             directInfo != null && processing() -> "DSP ACTIVE  ·  not bit-perfect" to 1
             directInfo != null -> (if (t == null || t.lossless) "BIT-PERFECT  ·  direct USB" else "DIRECT USB  ·  decoded PCM unmodified") to 0
             processing() -> "DSP ACTIVE  ·  Android output" to 1
+            output == "Bluetooth" -> "BLUETOOTH  ·  compressed by Bluetooth" to 2
             output.startsWith("Bit-perfect") -> "Android bit-perfect (requested)" to 2
             else -> "Android output" to 2
         }
     }
 
-    fun outputDevice(): String =
-        if (directInfo != null) Usb.name else {
-            val d = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE }
-            if (d != null) (d.productName?.toString() ?: "USB audio") + " (via Android)" else "Android default output"
+    private fun routed(): AudioDeviceInfo? = try { am.getAudioDevicesForAttributes(media).firstOrNull() } catch (_: Exception) { null }
+
+    fun isBt(): Boolean = routed()?.type.let {
+        it == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it == AudioDeviceInfo.TYPE_BLE_HEADSET || it == AudioDeviceInfo.TYPE_BLE_SPEAKER || it == AudioDeviceInfo.TYPE_BLE_BROADCAST
+    }
+
+    fun outputDevice(): String {
+        if (directInfo != null) return Usb.name
+        val d = routed() ?: return "Android default output"
+        val n = d.productName?.toString()?.takeIf { it.isNotBlank() }
+        return when (d.type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_BLE_BROADCAST -> "Bluetooth" + (n?.let { ": $it" } ?: "")
+            AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> (n ?: "USB audio") + " (via Android)"
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Phone speaker"
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired headphones"
+            else -> n ?: "Android default output"
         }
+    }
 
     fun setDirect(on: Boolean) {
         notice = ""
