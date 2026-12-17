@@ -122,7 +122,7 @@ object Library {
     fun isNoise(t: Track): Boolean {
         val path = ("/" + t.dir + "/").lowercase()
         if (recWords.any { path.contains(it) }) return true
-        val n = t.title.lowercase(); val f = t.uri.substringAfterLast("%2F").lowercase()
+        val n = t.title.lowercase(); val f = t.uri.toString().substringAfterLast("%2F").lowercase()
         return recNames.any { n.startsWith(it) || f.startsWith(it) }
     }
 
