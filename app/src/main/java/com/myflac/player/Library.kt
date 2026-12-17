@@ -180,11 +180,15 @@ object Library {
         val u = DocumentsContract.buildDocumentUriUsingTree(tree, d.id)
         var title = d.name.substringBeforeLast('.'); var artist = ""; var album = ""; var genre = ""; var composer = ""
         var no = 0; var disc = 0; var year = 0; var dur = 0L; var rate = 0; var bits = 0; var ch = 2; var br = 0
+        var rgT = Float.NaN; var rgA = Float.NaN; var pkT = 0f; var pkA = 0f
         if (ext == "flac") {
             val f = readFlac(app, u, false); val t = f.tags
             t["TITLE"]?.let { title = it }; artist = t["ARTIST"] ?: ""; album = t["ALBUM"] ?: ""; genre = t["GENRE"] ?: ""; composer = t["COMPOSER"] ?: ""
             no = num(t["TRACKNUMBER"]); disc = num(t["DISCNUMBER"]); year = (t["DATE"] ?: t["YEAR"])?.take(4)?.toIntOrNull() ?: 0
             rate = f.rate; bits = f.bits; ch = f.channels.coerceAtLeast(1)
+            fun gain(s: String?) = s?.replace("dB", "", true)?.trim()?.toFloatOrNull() ?: Float.NaN
+            rgT = gain(t["REPLAYGAIN_TRACK_GAIN"]); rgA = gain(t["REPLAYGAIN_ALBUM_GAIN"])
+            pkT = t["REPLAYGAIN_TRACK_PEAK"]?.trim()?.toFloatOrNull() ?: 0f; pkA = t["REPLAYGAIN_ALBUM_PEAK"]?.trim()?.toFloatOrNull() ?: 0f
             if (f.rate > 0) dur = f.total * 1000 / f.rate
             if (dur > 0) br = (d.size * 8 / dur).toInt()
         } else {
@@ -206,7 +210,7 @@ object Library {
             } catch (_: Exception) {} finally { try { r.release() } catch (_: Exception) {} }
         }
         return Track(d.id, u, title, artist.ifBlank { "Unknown artist" }, album.ifBlank { "Unknown album" }, genre.ifBlank { "Unknown genre" },
-            no, disc, year, composer, lrc, d.id.substringBeforeLast('/', ""), folder, ext, d.size, d.mod, added, dur, br, rate, bits, ch)
+            no, disc, year, composer, lrc, d.id.substringBeforeLast('/', ""), folder, ext, d.size, d.mod, added, dur, br, rate, bits, ch, rgT, rgA, pkT, pkA)
     }
 
     private fun saveCache(list: List<Track> = all) {
@@ -215,21 +219,24 @@ object Library {
             for (t in list) a.put(JSONObject().put("id", t.id).put("uri", t.uri.toString()).put("title", t.title).put("artist", t.artist).put("album", t.album)
                 .put("genre", t.genre).put("no", t.no).put("disc", t.disc).put("year", t.year).put("composer", t.composer).put("lrc", t.lrc ?: JSONObject.NULL)
                 .put("dir", t.dir).put("folder", t.folder).put("ext", t.ext).put("size", t.size).put("mod", t.modified).put("added", t.added)
-                .put("dur", t.durationMs).put("br", t.bitrate).put("rate", t.rate).put("bits", t.bits).put("ch", t.channels))
-            val tmp = File(app.filesDir, "library.tmp"); tmp.writeText(a.toString())
-            tmp.renameTo(File(app.filesDir, "library.json"))
+                .put("dur", t.durationMs).put("br", t.bitrate).put("rate", t.rate).put("bits", t.bits).put("ch", t.channels)
+                .put("rgt", if (t.rgTrack.isNaN()) JSONObject.NULL else t.rgTrack.toDouble()).put("rga", if (t.rgAlbum.isNaN()) JSONObject.NULL else t.rgAlbum.toDouble())
+                .put("pkt", t.peakTrack.toDouble()).put("pka", t.peakAlbum.toDouble()))
+            val tmp = File(app.filesDir, "library2.tmp"); tmp.writeText(a.toString())
+            tmp.renameTo(File(app.filesDir, "library2.json"))
         } catch (_: Exception) {}
     }
 
     private fun loadCache(): List<Track> = try {
-        val f = File(app.filesDir, "library.json")
+        val f = File(app.filesDir, "library2.json")
         if (!f.exists()) emptyList() else {
             val a = JSONArray(f.readText())
             (0 until a.length()).map { val o = a.getJSONObject(it)
                 Track(o.getString("id"), Uri.parse(o.getString("uri")), o.getString("title"), o.getString("artist"), o.getString("album"), o.getString("genre"),
                     o.getInt("no"), o.getInt("disc"), o.getInt("year"), o.getString("composer"), if (o.isNull("lrc")) null else o.getString("lrc"),
                     o.getString("dir"), o.getString("folder"), o.getString("ext"), o.getLong("size"), o.getLong("mod"), o.getLong("added"),
-                    o.getLong("dur"), o.getInt("br"), o.getInt("rate"), o.getInt("bits"), o.getInt("ch")) }
+                    o.getLong("dur"), o.getInt("br"), o.getInt("rate"), o.getInt("bits"), o.getInt("ch"),
+                    if (o.isNull("rgt")) Float.NaN else o.getDouble("rgt").toFloat(), if (o.isNull("rga")) Float.NaN else o.getDouble("rga").toFloat(), o.optDouble("pkt", 0.0).toFloat(), o.optDouble("pka", 0.0).toFloat()) }
         }
     } catch (_: Exception) { emptyList() }
 

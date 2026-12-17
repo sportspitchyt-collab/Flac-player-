@@ -65,7 +65,10 @@ fun AudioInfo(close: () -> Unit) {
         "Output sample rate" to (if (direct) "${Usb.rate / 1000.0} kHz (read back from the DAC)" else "not available (Android mixer decides)"),
         "Output bit depth" to (if (direct) "32-bit USB slot, source ${t?.bits?.takeIf { it > 0 } ?: "?"}-bit left-aligned" else "not available"),
         "Playback mode" to Engine.badge().first,
-        "Processing" to (if (Sound.dspActive) "EQ / bass / balance active" else "none"),
+        "Processing" to (if (Sound.dspActive) "EQ / bass / balance / crossfeed active" else "none"),
+        "ReplayGain applied" to (if (Engine.rgNowState != 0.0) "%+.1f dB (%s)".format(Engine.rgNowState, if (Engine.rgMode == 2) "album" else "track") else if (Engine.rgMode == 0) "off" else "none (no tag in this file)"),
+        "Crossfeed" to listOf("off", "light", "medium", "strong")[Sound.cross],
+        "Clipped samples" to (if (direct) DirectSink.clips.toString() else "n/a"),
         "Start of song" to (if (direct) "short fade-in (about 40 ms) after start or seek" else "n/a"))
     AlertDialog(close, confirmButton = { TextButton(close) { Text("Close") } }, title = { Text("Audio information") }, text = {
         Column { rows.forEach { (a, b) -> Column(Modifier.padding(vertical = 3.dp)) { Text(a, fontSize = 11.sp, color = Pal.dim); Text(b, fontSize = 14.sp) } } }
@@ -85,7 +88,9 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
         while (true) {
             pos = Engine.player.currentPosition
             dur = Engine.player.duration.coerceAtLeast(0)
-            delay(250)
+            val a = Engine.abA; val b = Engine.abB
+            if (a != null && b != null && pos >= b) Engine.player.seekTo(a)
+            delay(if (a != null && b != null) 80 else 250)
         }
     }
     val scale by animateFloatAsState(if (Engine.playing) 1f else .78f, spring(dampingRatio = .6f, stiffness = 260f), label = "art")
@@ -152,6 +157,11 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
                     IconButton({ timerMenu = true }) { Icon(Icons.Rounded.Bedtime, "Sleep timer", tint = if (Engine.timer > 0) Accent else Color.White.copy(alpha = .6f)) }
                     DropdownMenu(timerMenu, { timerMenu = false }) { listOf(0, 15, 30, 45, 60).forEach { m -> DropdownMenuItem({ Text(if (m == 0) "Timer off" else "$m minutes") }, { Engine.sleepIn(m); timerMenu = false }) } }
                 }
+                IconButton({
+                    when { Engine.abA == null -> Engine.abA = Engine.player.currentPosition
+                        Engine.abB == null -> { val p = Engine.player.currentPosition; if (p > Engine.abA!! + 500) Engine.abB = p }
+                        else -> { Engine.abA = null; Engine.abB = null } }
+                }) { Text(when { Engine.abA == null -> "A-B"; Engine.abB == null -> "A..."; else -> "A↔B" }, color = if (Engine.abA != null) Accent else Color.White.copy(alpha = .6f), fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                 IconButton({ view = if (view == 2) 0 else 2 }) { Icon(Icons.Rounded.QueueMusic, "Queue", tint = if (view == 2) Accent else Color.White.copy(alpha = .6f)) }
             }
         }

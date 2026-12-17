@@ -9,9 +9,11 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.min
+import kotlin.math.pow
 
 /** Sends decoded PCM straight to the USB DAC (our own driver) when Direct USB is on, otherwise behaves like the normal Android sink. */
 class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSink(base) {
+    companion object { @Volatile var clips = 0L }
     private var direct = false
     private var enc = C.ENCODING_PCM_16BIT
     private var ch = 2
@@ -24,6 +26,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
     private var ended = false
     private var ramp = 0
     private var dspVer = -1
+    private var rgCur = 1.0
     private val dsp = Dsp()
     private val tmp = IntArray(2 * 2048)
 
@@ -42,7 +45,8 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
             val err = Usb.open(ctx, inputFormat.sampleRate)
             if (err == null) {
                 direct = true; fmt = inputFormat; enc = e; ch = inputFormat.channelCount; hz = inputFormat.sampleRate
-                havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1; dsp.off()
+                havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1; dsp.off(); clips = 0
+                rgCur = 10.0.pow(Engine.rgNow / 20)
                 Native.pause(!playing)
                 val bits = when (e) { C.ENCODING_PCM_16BIT -> "16-bit"; C.ENCODING_PCM_24BIT -> "24-bit"; C.ENCODING_PCM_32BIT -> "32-bit"; else -> "24-bit+" }
                 Engine.postDirectInfo("DIRECT USB  ·  $bits / ${hz / 1000.0} kHz  ·  ${Usb.name}")
@@ -92,7 +96,24 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
 
     private fun setupDsp() {
         val c = Sound.chain
-        if (!c.active) dsp.off() else dsp.setup(hz, c.filters, c.preDb, c.l, c.r)
+        if (!c.active) dsp.off() else dsp.setup(hz, c.filters, c.preDb, c.l, c.r, c.cross)
+    }
+
+    private fun q(d: Double): Int {
+        val x = Math.rint(d * 2147483648.0)
+        if (x > 2147483647.0) { clips++; return Int.MAX_VALUE }
+        if (x < -2147483648.0) { clips++; return Int.MIN_VALUE }
+        return x.toInt()
+    }
+
+    private fun readSample(b: ByteBuffer): Int = when (enc) {
+        C.ENCODING_PCM_16BIT -> b.getShort().toInt() shl 16
+        C.ENCODING_PCM_24BIT -> {
+            val lo = b.get().toInt() and 255; val mid = b.get().toInt() and 255; val hi = b.get().toInt()
+            (lo or (mid shl 8) or (hi shl 16)) shl 8
+        }
+        C.ENCODING_PCM_32BIT -> b.getInt()
+        else -> Math.rint(b.getFloat().toDouble() * 2147483648.0).coerceIn(-2147483648.0, 2147483647.0).toInt()
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
@@ -100,6 +121,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
         if (Native.error() != 0) fail("USB error " + Native.error() + ". Direct USB turned off.")
         if (!havePts) { basePts = presentationTimeUs; written = 0; havePts = true }
         if (dspVer != Sound.version) { dspVer = Sound.version; setupDsp() }
+        val rgTarget = 10.0.pow(Engine.rgNow / 20)
         buffer.order(ByteOrder.LITTLE_ENDIAN)
         val bps = when (enc) { C.ENCODING_PCM_16BIT -> 2; C.ENCODING_PCM_24BIT -> 3; else -> 4 }
         val frameBytes = bps * ch
@@ -108,26 +130,20 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
             if (free <= 0) return false
             val n = min(min(free, buffer.remaining() / frameBytes), 2048)
             for (i in 0 until n) {
-                for (c in 0 until ch) {
-                    var v = when (enc) {
-                        C.ENCODING_PCM_16BIT -> buffer.getShort().toInt() shl 16
-                        C.ENCODING_PCM_24BIT -> {
-                            val lo = buffer.get().toInt() and 255; val mid = buffer.get().toInt() and 255; val hi = buffer.get().toInt()
-                            (lo or (mid shl 8) or (hi shl 16)) shl 8
-                        }
-                        C.ENCODING_PCM_32BIT -> buffer.getInt()
-                        else -> Math.rint(buffer.getFloat().toDouble() * 2147483648.0).coerceIn(-2147483648.0, 2147483647.0).toInt()
+                val v0 = readSample(buffer)
+                val v1 = if (ch == 2) readSample(buffer) else v0
+                if (dsp.active || ramp > 0 || rgCur != 1.0 || rgTarget != 1.0) {
+                    var d0 = v0 / 2147483648.0; var d1 = v1 / 2147483648.0
+                    if (dsp.active) {
+                        d0 = dsp.run(d0, 0); d1 = dsp.run(d1, 1)
+                        dsp.crossfeed(d0, d1); d0 = dsp.outL; d1 = dsp.outR
                     }
-                    if (dsp.active || ramp > 0) {
-                        var d = v / 2147483648.0
-                        if (dsp.active) d = dsp.run(d, c)
-                        if (ramp > 0) d *= (2048 - ramp) / 2048.0
-                        v = Math.rint(d * 2147483648.0).coerceIn(-2147483648.0, 2147483647.0).toInt()
-                    }
-                    tmp[2 * i + c] = v
-                }
-                if (ch == 1) tmp[2 * i + 1] = tmp[2 * i]
-                if (ramp > 0) ramp--
+                    rgCur += (rgTarget - rgCur) * 0.0005
+                    if (Math.abs(rgTarget - rgCur) < 1e-6) rgCur = rgTarget
+                    var g = rgCur
+                    if (ramp > 0) { g *= (2048 - ramp) / 2048.0; ramp-- }
+                    tmp[2 * i] = q(d0 * g); tmp[2 * i + 1] = q(d1 * g)
+                } else { tmp[2 * i] = v0; tmp[2 * i + 1] = v1 }
             }
             val w = Native.write(tmp, 0, n)
             written += w

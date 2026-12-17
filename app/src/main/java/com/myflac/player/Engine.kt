@@ -46,6 +46,11 @@ object Engine {
     var directVolume by mutableStateOf(0.15f)
     var notice by mutableStateOf("")
     var themeMode by mutableStateOf(0)
+    var rgMode by mutableStateOf(0)
+    var rgNowState by mutableStateOf(0.0)
+    @Volatile var rgNow = 0.0
+    var abA by mutableStateOf<Long?>(null)
+    var abB by mutableStateOf<Long?>(null)
     private var fx: DynamicsProcessing? = null
     private var bpDevice: AudioDeviceInfo? = null
     private var started = false
@@ -67,6 +72,7 @@ object Engine {
         directWanted = p.getBoolean("direct", false)
         directVolume = p.getFloat("dvol", 0.15f)
         themeMode = p.getInt("theme", 0)
+        rgMode = p.getInt("rg", 0)
         Usb.volume = directVolume
         Sound.init(app)
         Sound.onChanged = { h.removeCallbacks(reapplyFx); h.postDelayed(reapplyFx, 400) }
@@ -160,6 +166,8 @@ object Engine {
         val t = queue.getOrNull(player.currentMediaItemIndex)
         current = t
         lyrics = null
+        abA = null; abB = null
+        updateRg()
         if (t == null) return
         Library.played(t)
         thread {
@@ -192,7 +200,7 @@ object Engine {
         val d = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE }
         output = when {
-            Sound.dspActive -> "Android output, DSP on"
+            processing() -> "Android output, DSP on"
             d == null -> "Android output, no USB DAC"
             t == null || t.bits != 16 || t.rate <= 0 -> "Android output"
             else -> {
@@ -211,9 +219,9 @@ object Engine {
     fun badge(): Pair<String, Int> {
         val t = current
         return when {
-            directInfo != null && Sound.dspActive -> "DSP ACTIVE  ·  not bit-perfect" to 1
+            directInfo != null && processing() -> "DSP ACTIVE  ·  not bit-perfect" to 1
             directInfo != null -> (if (t == null || t.lossless) "BIT-PERFECT  ·  direct USB" else "DIRECT USB  ·  decoded PCM unmodified") to 0
-            Sound.dspActive -> "DSP ACTIVE  ·  Android output" to 1
+            processing() -> "DSP ACTIVE  ·  Android output" to 1
             output.startsWith("Bit-perfect") -> "Android bit-perfect (requested)" to 2
             else -> "Android output" to 2
         }
@@ -252,6 +260,25 @@ object Engine {
         prefs().edit().putFloat("dvol", f).apply()
         io.execute { if (Usb.isOpen) Usb.applyVolume(f) }
     }
+
+    /** ReplayGain for the current song. Never boosts past the stored peak, and only uses tags that exist. */
+    fun updateRg() {
+        val t = current
+        var g = Double.NaN
+        if (t != null && rgMode != 0) {
+            val gain = if (rgMode == 2 && !t.rgAlbum.isNaN()) t.rgAlbum else t.rgTrack
+            val peak = if (rgMode == 2 && !t.rgAlbum.isNaN()) t.peakAlbum else t.peakTrack
+            if (!gain.isNaN()) { g = gain.toDouble(); if (peak > 0f) g = minOf(g, -20 * Math.log10(peak.toDouble())); g = g.coerceIn(-20.0, 6.0) }
+        }
+        val v = if (g.isNaN()) 0.0 else g
+        rgNow = v; rgNowState = v
+        // On Android output a boost is not possible, only a cut
+        if (::player.isInitialized) player.volume = if (!directReady && v < 0) 10.0.pow(v / 20).toFloat() else 1f
+    }
+
+    fun setRg(m: Int) { rgMode = m; prefs().edit().putInt("rg", m).apply(); updateRg() }
+
+    fun processing() = Sound.dspActive || rgNowState != 0.0
 
     fun setTheme(m: Int) { themeMode = m; prefs().edit().putInt("theme", m).apply() }
     fun releaseAll() { player.stop(); clearBitPerfect() }

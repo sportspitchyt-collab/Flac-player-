@@ -183,6 +183,13 @@ private fun SoundPage(back: () -> Unit) {
     var para by remember { mutableStateOf(false) }
     var sel by remember { mutableStateOf(0) }
     var saveName by remember { mutableStateOf("") }
+    val c = LocalContext.current
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { u ->
+        if (u != null) try { c.contentResolver.openOutputStream(u)?.use { it.write(Sound.exportJson().toByteArray()) }; Engine.notice = "Sound settings exported." } catch (_: Exception) { Engine.notice = "Export failed." }
+    }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
+        if (u != null) try { val s = c.contentResolver.openInputStream(u)!!.use { String(it.readBytes()) }; Engine.notice = if (Sound.importJson(s)) "Sound settings imported." else "That file is not a sound settings backup." } catch (_: Exception) { Engine.notice = "Import failed." }
+    }
     Page("Equalizer and Sound", back) {
         item {
             val (txt, kind) = Engine.badge()
@@ -247,7 +254,18 @@ private fun SoundPage(back: () -> Unit) {
         item { Slide("Bass", Sound.bassTrim, -6f..6f, "%+.1f dB".format(Sound.bassTrim)) { Sound.putBassTrim((it * 2).roundToInt() / 2f) } }
         item { Slide("Treble", Sound.trebleTrim, -6f..6f, "%+.1f dB".format(Sound.trebleTrim)) { Sound.putTrebleTrim((it * 2).roundToInt() / 2f) } }
         item { Slide("Balance", Sound.balance, -1f..1f, if (Sound.balance == 0f) "centre" else "%+.0f%%".format(Sound.balance * 100)) { Sound.putBalance((it * 20).roundToInt() / 20f) } }
+        item { Label("Crossfeed (for IEMs and headphones)") }
+        item { Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("Off", "Light", "Medium", "Strong").forEachIndexed { i, n -> FilterChip(Sound.cross == i, { Sound.putCross(i) }, { Text(n) }) } } }
+        item { Note("Mixes a softened, slightly delayed copy of each channel into the other ear, like listening to speakers. Reduces the 'inside your head' feel on hard-panned music. It is processing, so output is no longer bit-perfect. Direct USB only.") }
+        item { Label("ReplayGain (even volume between songs)") }
+        item { Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("Off", "Track", "Album").forEachIndexed { i, n -> FilterChip(Engine.rgMode == i, { Engine.setRg(i) }, { Text(n) }) } } }
+        item { Note("Uses ReplayGain tags in FLAC files and never boosts past the stored peak, so it cannot clip. Songs without tags are left alone. When it is applied, output is not bit-perfect. The level change at a song change can land up to about a third of a second early or late.") }
         item { Note("Balance and the tone controls work in Direct USB. On Android output only the EQ filters and bass are applied; balance is not.") }
+        item { Label("Back up or share your sound settings") }
+        item { Row(Modifier.padding(horizontal = 12.dp)) {
+            TextButton({ export.launch("flac-player-sound.json") }) { Text("Export") }
+            TextButton({ import.launch(arrayOf("*/*")) }) { Text("Import") }
+        } }
         item { Label("Save current EQ as a preset") }
         item {
             Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {

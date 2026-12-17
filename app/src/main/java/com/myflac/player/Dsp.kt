@@ -2,9 +2,11 @@ package com.myflac.player
 
 import kotlin.math.*
 
-/** Cascade of RBJ biquads, stereo. Filters: [type 0 low shelf / 1 peak / 2 high shelf, Hz, dB, Q]. */
+/** Cascade of RBJ biquads, stereo, plus an optional headphone crossfeed. Filters: [type 0 low shelf / 1 peak / 2 high shelf, Hz, dB, Q]. */
 class Dsp {
     var active = false; private set
+    var outL = 0.0; private set
+    var outR = 0.0; private set
     private var n = 0
     private var lastRate = 0
     private var b0 = DoubleArray(0); private var b1 = DoubleArray(0); private var b2 = DoubleArray(0)
@@ -12,12 +14,17 @@ class Dsp {
     private var z1 = DoubleArray(0); private var z2 = DoubleArray(0)
     private var pre = 1.0
     private var gl = 1.0; private var gr = 1.0
+    // crossfeed
+    private val ring = 64
+    private val dl = DoubleArray(ring); private val dr = DoubleArray(ring)
+    private var di = 0; private var delay = 12; private var kx = 0.0; private var norm = 1.0
+    private var alpha = 0.0; private var lpL = 0.0; private var lpR = 0.0
 
-    fun off() { active = false; n = 0; lastRate = 0 }
-    fun clear() { z1.fill(0.0); z2.fill(0.0) }
+    fun off() { active = false; n = 0; lastRate = 0; kx = 0.0 }
+    fun clear() { z1.fill(0.0); z2.fill(0.0); dl.fill(0.0); dr.fill(0.0); lpL = 0.0; lpR = 0.0 }
 
     /** Keeps filter memory when only the coefficients change, so moving a slider does not click. */
-    fun setup(rate: Int, fs: List<DoubleArray>, preDb: Double, left: Double, right: Double) {
+    fun setup(rate: Int, fs: List<DoubleArray>, preDb: Double, left: Double, right: Double, cross: Int) {
         val use = fs.filter { it[1] < rate / 2.0 * .95 }
         val same = use.size == n && rate == lastRate
         n = use.size; lastRate = rate
@@ -37,6 +44,10 @@ class Dsp {
             b0[i] = x0 / d0; b1[i] = x1 / d0; b2[i] = x2 / d0; a1[i] = d1 / d0; a2[i] = d2 / d0
         }
         pre = 10.0.pow(preDb / 20); gl = left; gr = right
+        kx = when (cross) { 1 -> 0.25; 2 -> 0.40; 3 -> 0.60; else -> 0.0 }
+        norm = 1.0 / (1.0 + kx)
+        alpha = 1.0 - exp(-2 * PI * 700.0 / rate)
+        delay = (0.00025 * rate).roundToInt().coerceIn(1, ring - 1)
         active = true
     }
 
@@ -50,5 +61,17 @@ class Dsp {
             x = y
         }
         return x
+    }
+
+    /** Mixes a low-passed, slightly delayed copy of the opposite channel into each ear (like speakers in a room). Result in outL/outR. */
+    fun crossfeed(l: Double, r: Double) {
+        if (kx == 0.0) { outL = l; outR = r; return }
+        dl[di] = l; dr[di] = r
+        val j = (di - delay + ring) % ring
+        lpR += alpha * (dr[j] - lpR)
+        lpL += alpha * (dl[j] - lpL)
+        outL = (l + kx * lpR) * norm
+        outR = (r + kx * lpL) * norm
+        di = (di + 1) % ring
     }
 }

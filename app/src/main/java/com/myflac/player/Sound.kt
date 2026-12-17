@@ -9,7 +9,7 @@ import kotlin.math.*
 /** type 0 = low shelf, 1 = peaking, 2 = high shelf */
 data class Band(val type: Int, val hz: Float, val gain: Float, val q: Float)
 
-class Chain(val filters: List<DoubleArray>, val preDb: Double, val l: Double, val r: Double, val active: Boolean)
+class Chain(val filters: List<DoubleArray>, val preDb: Double, val l: Double, val r: Double, val active: Boolean, val cross: Int = 0)
 
 object Sound {
     private lateinit var ctx: Context
@@ -28,6 +28,7 @@ object Sound {
     var trebleTrim by mutableStateOf(0f)
     var preamp by mutableStateOf(0f)
     var balance by mutableStateOf(0f)
+    var cross by mutableStateOf(0)
     var presetName by mutableStateOf("Harman Reference")
     var bands by mutableStateOf(flat())
     var userPresets by mutableStateOf(listOf<Pair<String, List<Band>>>())
@@ -101,8 +102,8 @@ object Sound {
         val pre = preamp.toDouble() - peak
         val l = if (balance > 0) 1.0 - balance else 1.0
         val r = if (balance < 0) 1.0 + balance else 1.0
-        val active = dspOn && (f.isNotEmpty() || preamp != 0f || balance != 0f)
-        chain = if (!dspOn) Chain(emptyList(), 0.0, 1.0, 1.0, false) else Chain(f, pre, l, r, active)
+        val active = dspOn && (f.isNotEmpty() || preamp != 0f || balance != 0f || cross != 0)
+        chain = if (!dspOn) Chain(emptyList(), 0.0, 1.0, 1.0, false) else Chain(f, pre, l, r, active, cross)
         dspActive = active
         version++
     }
@@ -120,6 +121,7 @@ object Sound {
     fun putBassTrim(v: Float) { bassTrim = v; dspOn = true; changed() }
     fun putTrebleTrim(v: Float) { trebleTrim = v; dspOn = true; changed() }
     fun putPreamp(v: Float) { preamp = v; dspOn = true; changed(false) }
+    fun putCross(v: Int) { cross = v; dspOn = true; changed(false) }
     fun putBalance(v: Float) { balance = v; dspOn = true; changed(false) }
     fun setBand(i: Int, b: Band) { bands = bands.toMutableList().also { it[i] = b }; presetName = "Custom EQ"; dspOn = true; changed(false) }
     fun applyBands(name: String, list: List<Band>) { bands = list; presetName = name; dspOn = true; changed(false) }
@@ -150,12 +152,26 @@ object Sound {
         try {
             val o = JSONObject().put("dspOn", dspOn).put("profile", profile).put("bass", bass).put("sub", sub.toDouble()).put("mid", mid.toDouble())
                 .put("impact", impact).put("bassTrim", bassTrim.toDouble()).put("trebleTrim", trebleTrim.toDouble()).put("preamp", preamp.toDouble())
-                .put("balance", balance.toDouble()).put("preset", presetName).put("bands", bandsJson(bands))
+                .put("balance", balance.toDouble()).put("cross", cross).put("preset", presetName).put("bands", bandsJson(bands))
             val up = JSONArray(); userPresets.forEach { up.put(JSONObject().put("n", it.first).put("b", bandsJson(it.second))) }
             o.put("user", up)
             ctx.getSharedPreferences("sound", 0).edit().putString("state", o.toString()).apply()
         } catch (_: Exception) {}
     }
+
+    fun exportJson(): String = ctx.getSharedPreferences("sound", 0).getString("state", "{}") ?: "{}"
+
+    fun importJson(s: String): Boolean = try {
+        val o = JSONObject(s)
+        dspOn = o.optBoolean("dspOn", false); profile = o.optInt("profile", 3); bass = o.optInt("bass", 0).coerceIn(0, 100)
+        sub = o.optDouble("sub", 0.0).toFloat(); mid = o.optDouble("mid", 0.0).toFloat(); impact = o.optInt("impact", 0)
+        bassTrim = o.optDouble("bassTrim", 0.0).toFloat(); trebleTrim = o.optDouble("trebleTrim", 0.0).toFloat()
+        preamp = o.optDouble("preamp", 0.0).toFloat(); balance = o.optDouble("balance", 0.0).toFloat(); cross = o.optInt("cross", 0)
+        presetName = o.optString("preset", "Custom EQ")
+        o.optJSONArray("bands")?.let { val b = bandsFrom(it); if (b.size == 10) bands = b }
+        o.optJSONArray("user")?.let { a -> userPresets = (0 until a.length()).map { a.getJSONObject(it).let { j -> j.getString("n") to bandsFrom(j.getJSONArray("b")) } } }
+        recompute(); save(); onChanged(); true
+    } catch (_: Exception) { false }
 
     fun init(c: Context) {
         if (started) return
@@ -166,7 +182,7 @@ object Sound {
             dspOn = o.optBoolean("dspOn", false); profile = o.optInt("profile", 0); bass = o.optInt("bass", 0)
             sub = o.optDouble("sub", 0.0).toFloat(); mid = o.optDouble("mid", 0.0).toFloat(); impact = o.optInt("impact", 0)
             bassTrim = o.optDouble("bassTrim", 0.0).toFloat(); trebleTrim = o.optDouble("trebleTrim", 0.0).toFloat()
-            preamp = o.optDouble("preamp", 0.0).toFloat(); balance = o.optDouble("balance", 0.0).toFloat()
+            preamp = o.optDouble("preamp", 0.0).toFloat(); balance = o.optDouble("balance", 0.0).toFloat(); cross = o.optInt("cross", 0)
             presetName = o.optString("preset", "Harman Reference")
             o.optJSONArray("bands")?.let { val b = bandsFrom(it); if (b.size == 10) bands = b }
             o.optJSONArray("user")?.let { a -> userPresets = (0 until a.length()).map { a.getJSONObject(it).let { j -> j.getString("n") to bandsFrom(j.getJSONArray("b")) } } }
