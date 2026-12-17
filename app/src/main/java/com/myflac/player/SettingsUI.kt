@@ -85,8 +85,8 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
         }
         "audio" -> Page("Audio Output", back) {
             item { Label("Mode") }
-            item { Opt(!Sound.dspOn, "Bit-perfect mode", "No EQ, no bass enhancement, no processing. Your settings are kept.") { Sound.setDspOn(false) } }
-            item { Opt(Sound.dspOn, "Audiophile DSP mode", "Parametric EQ, deep bass and profiles. Not bit-perfect while any of them is active.") { Sound.setDspOn(true) } }
+            item { Opt(!Sound.dspOn, "Bit-perfect mode", "No EQ, no bass enhancement, no processing. Your settings are kept.") { Sound.useDsp(false) } }
+            item { Opt(Sound.dspOn, "Audiophile DSP mode", "Parametric EQ, deep bass and profiles. Not bit-perfect while any of them is active.") { Sound.useDsp(true) } }
             item { Note("Status: " + Engine.badge().first, if (Engine.badge().second == 1) Color(0xFFFBBF24) else Pal.dim) }
             item { Label("Output") }
             item {
@@ -116,8 +116,8 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
         "folders" -> FoldersPage(back)
         "scan" -> Page("Library Scanning", back) {
             item { Row2(Icons.Rounded.Refresh, "Rescan all folders", if (Library.scanning) Library.progress.replace("\n", ": ") else "Only changed files are re-read", { Library.scan(null) }) }
-            item { Row2(Icons.Rounded.Autorenew, "Scan when the app opens", "Runs in the background", null) { Switch(Library.autoScan, { Library.setAutoScan(it) }) } }
-            item { Row2(Icons.Rounded.ContentCopy, "Hide duplicate songs", "${Library.dupes} duplicates found (same title, artist, album and length)", null) { Switch(Library.hideDupes, { Library.setHideDupes(it) }) } }
+            item { Row2(Icons.Rounded.Autorenew, "Scan when the app opens", "Runs in the background", null) { Switch(Library.autoScan, { Library.changeAutoScan(it) }) } }
+            item { Row2(Icons.Rounded.ContentCopy, "Hide duplicate songs", "${Library.dupes} duplicates found (same title, artist, album and length)", null) { Switch(Library.hideDupes, { Library.changeHideDupes(it) }) } }
             item { Row2(Icons.Rounded.Info, "Last scan", Library.lastScan) }
             item { Note("Formats scanned: FLAC, WAV, AIFF, MP3, AAC/M4A, OGG, Opus. APE is not supported by Android. ALAC plays only if your phone's decoder supports it.") }
         }
@@ -189,8 +189,8 @@ private fun SoundPage(back: () -> Unit) {
             val col = if (kind == 0) Color(0xFF34D399) else if (kind == 1) Color(0xFFFBBF24) else Pal.dim
             Text(txt + if (kind == 1) "\nDigital processing is active, so the output is not bit-perfect." else "", Modifier.padding(20.dp, 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(col.copy(alpha = .14f)).padding(14.dp), color = col, fontSize = 13.sp)
         }
-        item { Opt(!Sound.dspOn, "Bit-perfect mode", "All processing bypassed") { Sound.setDspOn(false) } }
-        item { Opt(Sound.dspOn, "Audiophile DSP mode", "EQ, bass and profiles are applied") { Sound.setDspOn(true) } }
+        item { Opt(!Sound.dspOn, "Bit-perfect mode", "All processing bypassed") { Sound.useDsp(false) } }
+        item { Opt(Sound.dspOn, "Audiophile DSP mode", "EQ, bass and profiles are applied") { Sound.useDsp(true) } }
         item { Label("KZ CASTOR PRO SILVER  -  HARMAN TARGET") }
         item { Note("The reference profile adds nothing: flat EQ and zero bass boost. It does not claim to be a measured curve. Deep Bass and Powerful Bass are adjustable starting points built from the controls below.") }
         items(3) { i ->
@@ -199,15 +199,15 @@ private fun SoundPage(back: () -> Unit) {
         }
         if (Sound.profile == 3) item { Note("Current profile: Custom (you changed a bass control).", Accent) }
         item { Label("DEEP BASS ENHANCEMENT") }
-        item { Slide("${Sound.bass}%", Sound.bass / 100f, 0f..1f, "+%.1f dB".format(Sound.bassDb(Sound.bass))) { Sound.setBass((it * 100).roundToInt()) } }
+        item { Slide("${Sound.bass}%", Sound.bass / 100f, 0f..1f, "+%.1f dB".format(Sound.bassDb(Sound.bass))) { Sound.putBass((it * 100).roundToInt()) } }
         item { Note("Low shelf at 80 Hz, Q 0.7. 0% = 0 dB, 20% = +1.2, 30% = +1.8, 50% = +3.0, 75% = +4.5, 100% = +6.0. The whole signal is lowered by the peak boost (${"%.1f".format(Sound.headroomDb)} dB now) so it cannot clip and does not get louder.") }
         item { TextButton({ adv = !adv }) { Text(if (adv) "Hide advanced bass" else "Advanced bass control") } }
         if (adv) {
-            item { Slide("Sub-bass", Sound.sub, -6f..6f, "%+.1f dB".format(Sound.sub)) { Sound.setSub((it * 2).roundToInt() / 2f) } }
+            item { Slide("Sub-bass", Sound.sub, -6f..6f, "%+.1f dB".format(Sound.sub)) { Sound.putSub((it * 2).roundToInt() / 2f) } }
             item { Note("Peaking filter at 40 Hz (20-60 Hz region).") }
-            item { Slide("Mid-bass", Sound.mid, -6f..6f, "%+.1f dB".format(Sound.mid)) { Sound.setMid((it * 2).roundToInt() / 2f) } }
+            item { Slide("Mid-bass", Sound.mid, -6f..6f, "%+.1f dB".format(Sound.mid)) { Sound.putMid((it * 2).roundToInt() / 2f) } }
             item { Note("Peaking filter at 100 Hz (60-150 Hz region).") }
-            item { Slide("Impact", Sound.impact / 100f, 0f..1f, "${Sound.impact}%") { Sound.setImpact((it * 100).roundToInt()) } }
+            item { Slide("Impact", Sound.impact / 100f, 0f..1f, "${Sound.impact}%") { Sound.putImpact((it * 100).roundToInt()) } }
             item { Note("Adds a tight boost at 60 Hz (up to +4 dB) for punch. It is a tonal boost, not a transient shaper, so it changes the level of the kick and not its attack time.") }
         }
         item { Label("Equalizer presets") }
@@ -243,10 +243,10 @@ private fun SoundPage(back: () -> Unit) {
             }
         }
         item { Label("Preamp, tone and balance") }
-        item { Slide("Preamp", Sound.preamp, -12f..0f, "%.1f dB".format(Sound.preamp)) { Sound.setPreamp((it * 2).roundToInt() / 2f) } }
-        item { Slide("Bass", Sound.bassTrim, -6f..6f, "%+.1f dB".format(Sound.bassTrim)) { Sound.setBassTrim((it * 2).roundToInt() / 2f) } }
-        item { Slide("Treble", Sound.trebleTrim, -6f..6f, "%+.1f dB".format(Sound.trebleTrim)) { Sound.setTrebleTrim((it * 2).roundToInt() / 2f) } }
-        item { Slide("Balance", Sound.balance, -1f..1f, if (Sound.balance == 0f) "centre" else "%+.0f%%".format(Sound.balance * 100)) { Sound.setBalance((it * 20).roundToInt() / 20f) } }
+        item { Slide("Preamp", Sound.preamp, -12f..0f, "%.1f dB".format(Sound.preamp)) { Sound.putPreamp((it * 2).roundToInt() / 2f) } }
+        item { Slide("Bass", Sound.bassTrim, -6f..6f, "%+.1f dB".format(Sound.bassTrim)) { Sound.putBassTrim((it * 2).roundToInt() / 2f) } }
+        item { Slide("Treble", Sound.trebleTrim, -6f..6f, "%+.1f dB".format(Sound.trebleTrim)) { Sound.putTrebleTrim((it * 2).roundToInt() / 2f) } }
+        item { Slide("Balance", Sound.balance, -1f..1f, if (Sound.balance == 0f) "centre" else "%+.0f%%".format(Sound.balance * 100)) { Sound.putBalance((it * 20).roundToInt() / 20f) } }
         item { Note("Balance and the tone controls work in Direct USB. On Android output only the EQ filters and bass are applied; balance is not.") }
         item { Label("Save current EQ as a preset") }
         item {

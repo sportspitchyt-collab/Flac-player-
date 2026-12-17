@@ -140,7 +140,7 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
                     Text("DEEP BASS ENHANCEMENT", Modifier.weight(1f), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Text("${Sound.bass}%  (+%.1f dB)".format(Sound.bassDb(Sound.bass)), color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
-                Slider(Sound.bass / 100f, { Sound.setBass((it * 100).roundToInt()) }, colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent))
+                Slider(Sound.bass / 100f, { Sound.putBass((it * 100).roundToInt()) }, colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent))
                 if (Sound.bass > 0 && Sound.dspActive) Text("Digital processing is on. Output is no longer bit-perfect. Level is lowered ${"%.1f".format(Sound.headroomDb)} dB to avoid clipping.", color = Color(0xFFFBBF24), fontSize = 10.sp, lineHeight = 13.sp)
             }
             Volume()

@@ -65,7 +65,7 @@ object Library {
         thread {
             val loaded = loadCache()
             h.post {
-                setAll(loaded)
+                assign(loaded)
                 if (autoScan && folders.isNotEmpty()) scan(null)
             }
         }
@@ -94,14 +94,14 @@ object Library {
     fun removeFolder(uri: String) {
         folders = folders.filter { it.uri != uri }
         saveFolders()
-        setAll(all.filter { it.folder != uri })
+        assign(all.filter { it.folder != uri })
         thread { saveCache() }
     }
 
-    fun setHideDupes(v: Boolean) { hideDupes = v; prefs().edit().putBoolean("hideDupes", v).apply(); setAll(all) }
-    fun setAutoScan(v: Boolean) { autoScan = v; prefs().edit().putBoolean("autoScan", v).apply() }
+    fun changeHideDupes(v: Boolean) { hideDupes = v; prefs().edit().putBoolean("hideDupes", v).apply(); assign(all) }
+    fun changeAutoScan(v: Boolean) { autoScan = v; prefs().edit().putBoolean("autoScan", v).apply() }
 
-    private fun setAll(list: List<Track>) {
+    private fun assign(list: List<Track>) {
         val sorted = list.sortedBy { it.title.lowercase() }
         all = sorted
         val seen = HashSet<String>(); val out = ArrayList<Track>(); var d = 0
@@ -166,7 +166,7 @@ object Library {
             h.post {
                 folders = folders.map { f -> status[f.uri]?.let { f.copy(count = it.first, error = it.second) } ?: f }
                 saveFolders()
-                setAll(merged)
+                assign(merged)
                 scanning = false; progress = ""
                 lastScan = "$stamp, ${merged.size} files"
                 prefs().edit().putString("lastScan", lastScan).apply()

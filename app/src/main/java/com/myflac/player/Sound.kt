@@ -112,15 +112,15 @@ object Sound {
         recompute(); save(); onChanged()
     }
 
-    fun setDspOn(on: Boolean) { dspOn = on; recompute(); save(); onChanged() }
-    fun setBass(p: Int) { bass = p.coerceIn(0, 100); dspOn = true; changed() }
-    fun setSub(v: Float) { sub = v; dspOn = true; changed() }
-    fun setMid(v: Float) { mid = v; dspOn = true; changed() }
-    fun setImpact(v: Int) { impact = v; dspOn = true; changed() }
-    fun setBassTrim(v: Float) { bassTrim = v; dspOn = true; changed() }
-    fun setTrebleTrim(v: Float) { trebleTrim = v; dspOn = true; changed() }
-    fun setPreamp(v: Float) { preamp = v; dspOn = true; changed(false) }
-    fun setBalance(v: Float) { balance = v; dspOn = true; changed(false) }
+    fun useDsp(on: Boolean) { dspOn = on; recompute(); save(); onChanged() }
+    fun putBass(p: Int) { bass = p.coerceIn(0, 100); dspOn = true; changed() }
+    fun putSub(v: Float) { sub = v; dspOn = true; changed() }
+    fun putMid(v: Float) { mid = v; dspOn = true; changed() }
+    fun putImpact(v: Int) { impact = v; dspOn = true; changed() }
+    fun putBassTrim(v: Float) { bassTrim = v; dspOn = true; changed() }
+    fun putTrebleTrim(v: Float) { trebleTrim = v; dspOn = true; changed() }
+    fun putPreamp(v: Float) { preamp = v; dspOn = true; changed(false) }
+    fun putBalance(v: Float) { balance = v; dspOn = true; changed(false) }
     fun setBand(i: Int, b: Band) { bands = bands.toMutableList().also { it[i] = b }; presetName = "Custom EQ"; dspOn = true; changed(false) }
     fun applyBands(name: String, list: List<Band>) { bands = list; presetName = name; dspOn = true; changed(false) }
 
