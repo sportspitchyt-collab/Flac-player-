@@ -1,0 +1,314 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+package com.myflac.player
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.AudioManager
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.util.LruCache
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.*
+
+val Accent = Color(0xFF8B5CF6)
+
+object Pal {
+    var dark by mutableStateOf(true)
+    val bg get() = if (dark) Color.Black else Color(0xFFF6F6F9)
+    val card get() = if (dark) Color(0xFF1C1C20) else Color.White
+    val nav get() = if (dark) Color(0xFF0E0E10) else Color.White
+    val fg get() = if (dark) Color.White else Color(0xFF111114)
+    val dim get() = if (dark) Color.White.copy(alpha = .6f) else Color.Black.copy(alpha = .55f)
+}
+
+private val covers = object : LruCache<String, ImageBitmap>(48 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4 / 1024
+}
+private val noArt = HashSet<String>()
+
+private fun loadPicture(c: Context, uri: Uri): ByteArray? {
+    readFlac(c, uri, true).picture?.let { return it }
+    val r = MediaMetadataRetriever()
+    return try { r.setDataSource(c, uri); r.embeddedPicture } catch (_: Exception) { null } finally { try { r.release() } catch (_: Exception) {} }
+}
+
+@Composable
+fun Cover(uri: Uri?, modifier: Modifier, px: Int = 256, corner: Dp = 10.dp) {
+    val c = LocalContext.current
+    val key = "$uri@$px"
+    val img by produceState(covers.get(key), key) {
+        value = covers.get(key) ?: if (uri == null || key in noArt) null else withContext(Dispatchers.IO) {
+            try {
+                loadPicture(c, uri)?.let { b ->
+                    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(b, 0, b.size, o)
+                    o.inSampleSize = maxOf(1, maxOf(o.outWidth, o.outHeight) / px)
+                    o.inJustDecodeBounds = false
+                    BitmapFactory.decodeByteArray(b, 0, b.size, o)?.asImageBitmap()
+                }
+            } catch (_: Exception) { null }
+        }?.also { covers.put(key, it) }
+        if (value == null && uri != null) noArt.add(key)
+    }
+    Box(modifier.clip(RoundedCornerShape(corner)).background(Brush.linearGradient(listOf(Color(0xFF22D3EE), Color(0xFF6366F1), Color(0xFFEC4899)))), Alignment.Center) {
+        val i = img
+        if (i != null) Image(i, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Icon(Icons.Rounded.MusicNote, null, Modifier.fillMaxSize(.45f), tint = Color.White)
+    }
+}
+
+@Composable
+fun Title(text: String, actions: @Composable RowScope.() -> Unit = {}) =
+    Row(Modifier.fillMaxWidth().padding(20.dp, 24.dp, 12.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Pal.fg)
+        actions()
+    }
+
+@Composable
+fun Heading(text: String) = Text(text, Modifier.padding(20.dp, 24.dp, 20.dp, 8.dp), color = Pal.fg, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+
+@Composable
+fun Label(text: String) = Text(text, Modifier.padding(20.dp, 18.dp, 20.dp, 4.dp), color = Pal.dim, fontSize = 13.sp)
+
+@Composable
+fun Note(text: String, color: Color = Pal.dim) = Text(text, Modifier.padding(20.dp, 4.dp), color = color, fontSize = 12.sp, lineHeight = 17.sp)
+
+@Composable
+fun AddToPlaylistDialog(t: Track, close: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(close, confirmButton = { TextButton(close) { Text("Close") } }, title = { Text("Add to playlist") }, text = {
+        Column {
+            Library.playlists.forEach { (n, _) -> TextButton({ Library.addToPlaylist(n, t); close() }) { Text(n) } }
+            OutlinedTextField(name, { name = it }, singleLine = true, placeholder = { Text("New playlist name") })
+            TextButton({ if (Library.createPlaylist(name)) { Library.addToPlaylist(name.trim(), t); close() } }, enabled = name.isNotBlank()) { Text("Create and add") }
+        }
+    })
+}
+
+@Composable
+fun TrackRow(t: Track, onClick: () -> Unit, onRemove: (() -> Unit)? = null) {
+    val on = Engine.current?.id == t.id
+    var menu by remember { mutableStateOf(false) }
+    var add by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(20.dp, 6.dp, 4.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Cover(t.uri, Modifier.size(52.dp), 128, 8.dp)
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (on) Accent else Pal.fg, fontSize = 16.sp)
+            Text(t.artist + "  ·  " + t.ext.uppercase() + if (t.rate > 0) " " + (if (t.bits > 0) "${t.bits}/" else "") + t.rate / 1000.0 else "", maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.dim, fontSize = 12.sp)
+        }
+        if (on) Icon(Icons.Rounded.GraphicEq, null, tint = Accent)
+        Box {
+            IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "More", tint = Pal.dim) }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text("Play next") }, { Engine.playNext(t); menu = false })
+                DropdownMenuItem({ Text("Add to queue") }, { Engine.addToQueue(t); menu = false })
+                DropdownMenuItem({ Text(if (t.id in Library.favs) "Remove favorite" else "Favorite") }, { Library.toggleFav(t); menu = false })
+                DropdownMenuItem({ Text("Add to playlist") }, { menu = false; add = true })
+                if (onRemove != null) DropdownMenuItem({ Text("Remove from this list") }, { onRemove(); menu = false })
+            }
+        }
+    }
+    if (add) AddToPlaylistDialog(t) { add = false }
+}
+
+@Composable
+fun AlbumCard(name: String, t: Track, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clickable(onClick = onClick)) {
+        Cover(t.uri, Modifier.fillMaxWidth().aspectRatio(1f), 384, 12.dp)
+        Text(name, Modifier.padding(top = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.fg, fontSize = 14.sp)
+        Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.dim, fontSize = 12.sp)
+    }
+}
+
+@Composable
+fun TrackCard(t: Track, onClick: () -> Unit) = Column(Modifier.width(150.dp).clickable(onClick = onClick)) {
+    Cover(t.uri, Modifier.size(150.dp), 320, 12.dp)
+    Text(t.title, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.fg, fontSize = 14.sp)
+    Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.dim, fontSize = 12.sp)
+}
+
+data class Detail(val title: String, val subtitle: String, val art: Uri?, val playlist: String? = null, val tracks: () -> List<Track>)
+
+fun albumDetail(name: String) = Detail(name, Library.tracks.firstOrNull { it.album == name }?.artist ?: "", Library.tracks.firstOrNull { it.album == name }?.uri) {
+    Library.tracks.filter { it.album == name }.sortedWith(compareBy({ it.disc }, { it.no }))
+}
+
+@Composable
+fun DetailScreen(d: Detail, back: () -> Unit) {
+    val list = d.tracks()
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth()) {
+                    IconButton(back, Modifier.padding(8.dp)) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Accent) }
+                    Spacer(Modifier.weight(1f))
+                    if (d.playlist != null) IconButton({ Library.deletePlaylist(d.playlist); back() }, Modifier.padding(8.dp)) { Icon(Icons.Rounded.Delete, "Delete playlist", tint = Pal.dim) }
+                }
+                Cover(d.art ?: list.firstOrNull()?.uri, Modifier.size(230.dp), 720, 16.dp)
+                Text(d.title, Modifier.padding(20.dp, 16.dp, 20.dp, 2.dp), color = Pal.fg, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                Text(d.subtitle.ifEmpty { "${list.size} songs" }, color = Accent)
+                Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Button({ Engine.play(list, 0) }, enabled = list.isNotEmpty()) { Icon(Icons.Rounded.PlayArrow, null); Text("  Play") }
+                    FilledTonalButton({ if (list.isNotEmpty()) Engine.play(list, list.indices.random(), true) }, enabled = list.isNotEmpty()) { Icon(Icons.Rounded.Shuffle, null); Text("  Shuffle") }
+                }
+            }
+        }
+        if (list.isEmpty()) item { Text("Nothing here yet.", Modifier.padding(20.dp), color = Pal.dim) }
+        items(list.size) { i ->
+            val t = list[i]
+            TrackRow(t, { Engine.play(list, i) }, if (d.playlist != null) ({ Library.removeFromPlaylist(d.playlist, t) }) else null)
+        }
+    }
+}
+
+@Composable
+fun Home(open: (Detail) -> Unit, settings: () -> Unit, addMusic: () -> Unit) {
+    val t = Library.tracks
+    val recent = Library.history.mapNotNull { Library.byId[it] }.take(15)
+    val added = remember(t) { t.sortedByDescending { it.added }.take(15) }
+    val albums = remember(t) { t.groupBy { it.album }.toList().take(20) }
+    val favs = t.filter { it.id in Library.favs }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item { Title("Listen now") { IconButton(settings) { Icon(Icons.Rounded.Settings, "Settings", tint = Pal.fg) } } }
+        if (t.isEmpty()) item {
+            Column(Modifier.padding(20.dp)) {
+                Text(if (Library.scanning) "Reading your music...\n" + Library.progress else "No music yet. Add a folder to get started.", color = Pal.dim)
+                if (!Library.scanning) Button(addMusic, Modifier.padding(top = 12.dp)) { Text("Add music folder") }
+            }
+        } else {
+            if (recent.isNotEmpty()) { item { Heading("Recently played") }; item { LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) { items(recent) { x -> TrackCard(x) { Engine.play(recent, recent.indexOf(x)) } } } } }
+            item { Heading("Recently added") }
+            item { LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) { items(added) { x -> TrackCard(x) { Engine.play(added, added.indexOf(x)) } } } }
+            item { Heading("Albums") }
+            item { LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) { items(albums) { (n, l) -> AlbumCard(n, l.first(), Modifier.width(160.dp)) { open(albumDetail(n)) } } } }
+            if (favs.isNotEmpty()) { item { Heading("Favorites") }; items(favs.take(10)) { x -> TrackRow(x, { Engine.play(favs, favs.indexOf(x)) }) } }
+        }
+    }
+}
+
+@Composable
+fun LibraryScreen(open: (Detail) -> Unit) {
+    var sec by rememberSaveable { mutableStateOf(0) }
+    var sort by rememberSaveable { mutableStateOf(0) }
+    var q by rememberSaveable { mutableStateOf("") }
+    var sortMenu by remember { mutableStateOf(false) }
+    val secs = listOf("Songs", "Albums", "Artists", "Genres", "Folders", "Favorites", "Recently added", "Recently played")
+    val sorts = listOf("Title", "Artist", "Album", "Genre", "Date added")
+    val all = Library.tracks
+    val sorted = remember(all, sort) {
+        when (sort) {
+            0 -> all.sortedBy { it.title.lowercase() }
+            1 -> all.sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.disc }, { it.no }))
+            2 -> all.sortedWith(compareBy({ it.album.lowercase() }, { it.disc }, { it.no }))
+            3 -> all.sortedWith(compareBy({ it.genre.lowercase() }, { it.title.lowercase() }))
+            else -> all.sortedByDescending { it.added }
+        }
+    }
+    val hits = remember(q, all) { if (q.isBlank()) emptyList() else all.filter { listOf(it.title, it.artist, it.album, it.genre, it.composer).any { s -> s.contains(q.trim(), true) } } }
+    Column(Modifier.fillMaxSize()) {
+        Title("Library") {
+            Box {
+                IconButton({ sortMenu = true }) { Icon(Icons.Rounded.Sort, "Sort", tint = Pal.fg) }
+                DropdownMenu(sortMenu, { sortMenu = false }) { sorts.forEachIndexed { i, s -> DropdownMenuItem({ Text(s + if (i == sort) "  ✓" else "") }, { sort = i; sortMenu = false }) } }
+            }
+        }
+        OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 4.dp), singleLine = true, placeholder = { Text("Search songs, artists, albums, genres") },
+            leadingIcon = { Icon(Icons.Rounded.Search, null) }, shape = RoundedCornerShape(14.dp),
+            trailingIcon = { if (q.isNotEmpty()) IconButton({ q = "" }) { Icon(Icons.Rounded.Close, "Clear") } })
+        if (q.isBlank()) LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(secs.size) { i -> FilterChip(sec == i, { sec = i }, { Text(secs[i]) }) }
+        }
+        val show: List<Track>? = when {
+            q.isNotBlank() -> hits
+            sec == 0 -> sorted
+            sec == 5 -> all.filter { it.id in Library.favs }
+            sec == 6 -> all.sortedByDescending { it.added }.take(100)
+            sec == 7 -> Library.history.mapNotNull { Library.byId[it] }
+            else -> null
+        }
+        if (show != null) {
+            if (show.isEmpty()) Text(if (all.isEmpty()) "Add a music folder in Settings." else "Nothing here.", Modifier.padding(20.dp), color = Pal.dim)
+            LazyColumn { items(show.size) { i -> TrackRow(show[i], { Engine.play(show, i) }) } }
+        } else if (sec == 1) {
+            val albums = remember(all) { all.groupBy { it.album }.toList().sortedBy { it.first.lowercase() } }
+            LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                items(albums) { (n, l) -> AlbumCard(n, l.first(), Modifier) { open(albumDetail(n)) } }
+            }
+        } else {
+            val groups: List<Pair<String, List<Track>>> = remember(all, sec) {
+                when (sec) {
+                    2 -> all.groupBy { it.artist }
+                    3 -> all.groupBy { it.genre }
+                    else -> all.groupBy { it.dir.ifEmpty { "(root)" } }
+                }.toList().sortedBy { it.first.lowercase() }
+            }
+            LazyColumn {
+                items(groups) { (n, l) ->
+                    val label = if (sec == 4) n.substringAfter(':').split('/').takeLast(2).joinToString(" / ").ifEmpty { n } else n
+                    ListItem({ Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }, Modifier.clickable { open(Detail(label, "${l.size} songs", l.first().uri) { l.sortedWith(compareBy({ it.album }, { it.disc }, { it.no })) }) },
+                        supportingContent = { Text("${l.size} songs") }, leadingContent = { Cover(l.first().uri, Modifier.size(48.dp), 96, 8.dp) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PlaylistsScreen(open: (Detail) -> Unit) {
+    var newName by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item { Title("Playlists") { IconButton({ creating = true }) { Icon(Icons.Rounded.Add, "New playlist", tint = Pal.fg) } } }
+        item {
+            ListItem({ Text("Favorites") }, Modifier.clickable { open(Detail("Favorites", "", null) { Library.tracks.filter { it.id in Library.favs } }) },
+                supportingContent = { Text("${Library.favs.count { it in Library.byId }} songs") }, leadingContent = { Icon(Icons.Rounded.Favorite, null, tint = Accent) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
+        }
+        item {
+            ListItem({ Text("Recently played") }, Modifier.clickable { open(Detail("Recently played", "", null) { Library.history.mapNotNull { Library.byId[it] } }) },
+                supportingContent = { Text("${Library.history.size} songs") }, leadingContent = { Icon(Icons.Rounded.History, null, tint = Accent) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
+        }
+        items(Library.playlists) { (n, ids) ->
+            ListItem({ Text(n) }, Modifier.clickable { open(Detail(n, "", null, n) { Library.playlistTracks(n) }) },
+                supportingContent = { Text("${ids.size} songs") }, leadingContent = { Icon(Icons.Rounded.QueueMusic, null, tint = Accent) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
+        }
+        if (Library.playlists.isEmpty()) item { Note("Tap + to create a playlist, or use the ⋮ menu on any song.") }
+    }
+    if (creating) AlertDialog({ creating = false }, title = { Text("New playlist") },
+        text = { OutlinedTextField(newName, { newName = it }, singleLine = true, placeholder = { Text("Name") }) },
+        confirmButton = { TextButton({ if (Library.createPlaylist(newName)) { newName = ""; creating = false } }) { Text("Create") } },
+        dismissButton = { TextButton({ creating = false }) { Text("Cancel") } })
+}

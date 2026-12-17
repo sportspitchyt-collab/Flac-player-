@@ -1,0 +1,261 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+package com.myflac.player
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.AudioManager
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.util.LruCache
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.*
+
+@Composable
+private fun Row2(icon: ImageVector, title: String, sub: String = "", onClick: (() -> Unit)? = null, trailing: @Composable (() -> Unit)? = null) =
+    ListItem({ Text(title) }, if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+        supportingContent = if (sub.isNotEmpty()) ({ Text(sub) }) else null, leadingContent = { Icon(icon, null, tint = Accent) }, trailingContent = trailing,
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
+
+@Composable
+private fun Page(title: String, back: () -> Unit, content: LazyListScope.() -> Unit) = Column(Modifier.fillMaxSize().background(Pal.bg).statusBarsPadding()) {
+    Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(back) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Accent) }
+        Text(title, color = Pal.fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+    }
+    LazyColumn(Modifier.fillMaxSize(), content = content)
+}
+
+@Composable
+private fun Opt(selected: Boolean, text: String, sub: String = "", onClick: () -> Unit) =
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected, onClick)
+        Column { Text(text, color = Pal.fg); if (sub.isNotEmpty()) Text(sub, color = Pal.dim, fontSize = 12.sp) }
+    }
+
+@Composable
+private fun Slide(label: String, value: Float, range: ClosedFloatingPointRange<Float>, text: String, onChange: (Float) -> Unit) =
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(78.dp), color = Pal.fg, fontSize = 13.sp)
+        Slider(value, onChange, Modifier.weight(1f), valueRange = range)
+        Text(text, Modifier.width(62.dp), color = Pal.dim, fontSize = 12.sp, textAlign = TextAlign.End)
+    }
+
+@Composable
+fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
+    val c = LocalContext.current
+    when (page) {
+        "settings" -> Page("Settings", back) {
+            item { Row2(Icons.Rounded.Speaker, "Audio Output", Engine.badge().first, { go("audio") }) }
+            item { Row2(Icons.Rounded.Usb, "DAC Management", if (Usb.present(c)) "Audiocular Spark detected" else "No DAC detected", { go("dac") }) }
+            item { Row2(Icons.Rounded.Folder, "Music Folders", "${Library.folders.size} folders, ${Library.tracks.size} songs", { go("folders") }) }
+            item { Row2(Icons.Rounded.Refresh, "Library Scanning", if (Library.scanning) "Scanning..." else "Last scan: ${Library.lastScan}", { go("scan") }) }
+            item { Row2(Icons.Rounded.PlayCircle, "Playback Settings", "Sleep timer, gapless, audio focus", { go("playback") }) }
+            item { Row2(Icons.Rounded.Tune, "Equalizer and Sound", Sound.profileNames[Sound.profile] + if (Sound.dspActive) " (DSP on)" else "", { go("sound") }) }
+            item { Row2(Icons.Rounded.Palette, "Appearance", listOf("Dark", "Light", "Follow system")[Engine.themeMode], { go("appearance") }) }
+            item { Row2(Icons.Rounded.Info, "About", "FLAC Music Player 8.0", { go("about") }) }
+        }
+        "audio" -> Page("Audio Output", back) {
+            item { Label("Mode") }
+            item { Opt(!Sound.dspOn, "Bit-perfect mode", "No EQ, no bass enhancement, no processing. Your settings are kept.") { Sound.setDspOn(false) } }
+            item { Opt(Sound.dspOn, "Audiophile DSP mode", "Parametric EQ, deep bass and profiles. Not bit-perfect while any of them is active.") { Sound.setDspOn(true) } }
+            item { Note("Status: " + Engine.badge().first, if (Engine.badge().second == 1) Color(0xFFFBBF24) else Pal.dim) }
+            item { Label("Output") }
+            item {
+                Row2(Icons.Rounded.Usb, "Direct USB (Audiocular Spark)", when {
+                    Engine.directInfo != null -> Engine.directInfo!!
+                    Engine.directWanted && !Usb.present(c) -> "On, waiting for the Spark to be plugged in"
+                    Engine.directWanted -> "On. Starts with the next song"
+                    else -> "Off. Using Android audio" }, null) { Switch(Engine.directWanted, { Engine.setDirect(it) }) }
+            }
+            if (Engine.notice.isNotEmpty()) item { Note(Engine.notice, Accent) }
+            item { Note("Direct mode sends music to the Spark with our own driver and skips Android's mixer. Volume then controls the Spark itself. Android's own bit-perfect path is used only when Direct USB is off, and only for 16-bit files.") }
+        }
+        "dac" -> Page("DAC Management", back) {
+            val d = Usb.find(c)
+            item { Row2(Icons.Rounded.Usb, if (d != null) (d.productName ?: "USB audio device") else "No DAC detected", if (d != null) "%04x:%04x".format(d.vendorId, d.productId) else "Plug the DAC in") }
+            if (d != null) {
+                item { Row2(Icons.Rounded.Key, "USB permission", if (Usb.ready(c)) "Granted" else "Not granted. Tap to ask", { Usb.ask(c) }) }
+                item { Row2(Icons.Rounded.Speed, "Rates reported by Android", (c.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET || it.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE }?.sampleRates?.sorted()?.joinToString(", ") { "${it / 1000.0}" } ?: "none") + " kHz") }
+                item { Row2(Icons.Rounded.Refresh, "Reconnect DAC", "Restart the USB connection", { Usb.close(); Engine.reapply(null); Engine.notice = "DAC connection restarted." }) }
+            }
+            item { Row2(Icons.Rounded.CheckCircle, "Direct driver status", Engine.directInfo ?: "Not streaming") }
+            item { Label("DAC volume (Direct USB)") }
+            item { Slide("Volume", Engine.directVolume, 0f..1f, Usb.dbText(Engine.directVolume)) { Engine.changeDirectVolume(it) } }
+            item { Note("Device selection: the direct driver is written for the Audiocular Spark only. Other USB DACs play through Android's normal output. Unplugging pauses playback; plugging back in restores Direct USB once access is allowed.") }
+            if (Engine.notice.isNotEmpty()) item { Note(Engine.notice, Accent) }
+        }
+        "folders" -> FoldersPage(back)
+        "scan" -> Page("Library Scanning", back) {
+            item { Row2(Icons.Rounded.Refresh, "Rescan all folders", if (Library.scanning) Library.progress.replace("\n", ": ") else "Only changed files are re-read", { Library.scan(null) }) }
+            item { Row2(Icons.Rounded.Autorenew, "Scan when the app opens", "Runs in the background", null) { Switch(Library.autoScan, { Library.setAutoScan(it) }) } }
+            item { Row2(Icons.Rounded.ContentCopy, "Hide duplicate songs", "${Library.dupes} duplicates found (same title, artist, album and length)", null) { Switch(Library.hideDupes, { Library.setHideDupes(it) }) } }
+            item { Row2(Icons.Rounded.Info, "Last scan", Library.lastScan) }
+            item { Note("Formats scanned: FLAC, WAV, AIFF, MP3, AAC/M4A, OGG, Opus. APE is not supported by Android. ALAC plays only if your phone's decoder supports it.") }
+        }
+        "playback" -> Page("Playback Settings", back) {
+            item { Label("Sleep timer") }
+            item { Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(0, 15, 30, 45, 60).forEach { m -> FilterChip(Engine.timer == m, { Engine.sleepIn(m) }, { Text(if (m == 0) "Off" else "$m min") }) } } }
+            item { Row2(Icons.Rounded.SkipNext, "Gapless playback", "On. Songs in the same format join without a gap. A change of sample rate adds a short gap while the DAC switches.") }
+            item { Row2(Icons.Rounded.Headphones, "Audio focus", "Handled automatically. Calls and other apps pause the music, and unplugging pauses it.") }
+            item { Row2(Icons.Rounded.Notifications, "Notification and lock screen", "Media controls and headset buttons work while playing.") }
+        }
+        "sound" -> SoundPage(back)
+        "appearance" -> Page("Appearance", back) {
+            item { Opt(Engine.themeMode == 0, "Dark") { Engine.setTheme(0) } }
+            item { Opt(Engine.themeMode == 1, "Light") { Engine.setTheme(1) } }
+            item { Opt(Engine.themeMode == 2, "Follow system") { Engine.setTheme(2) } }
+        }
+        "about" -> Page("About", back) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(110.dp).clip(RoundedCornerShape(28.dp)).background(Brush.linearGradient(listOf(Color(0xFF22D3EE), Color(0xFF6366F1), Color(0xFFEC4899)))), Alignment.Center) {
+                        Icon(Icons.Rounded.GraphicEq, null, Modifier.size(64.dp), tint = Color.White)
+                    }
+                    Text("FLAC Music Player", Modifier.padding(top = 18.dp), color = Pal.fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Text("Version 8.0", color = Accent, modifier = Modifier.padding(top = 4.dp))
+                    Text("Premium Local Music & Hi-Res Audio Player", Modifier.padding(top = 14.dp), color = Pal.dim, textAlign = TextAlign.Center)
+                    Text("Developer / Builder", Modifier.padding(top = 28.dp), color = Pal.dim, fontSize = 12.sp)
+                    Text("Muzaffar Shaik", color = Pal.fg, fontSize = 18.sp)
+                    Text("Works fully offline. No internet permission, no account, no ads.", Modifier.padding(top = 28.dp), color = Pal.dim, fontSize = 12.sp, textAlign = TextAlign.Center)
+                    Text("© 2026", Modifier.padding(top = 20.dp), color = Pal.dim, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FoldersPage(back: () -> Unit) {
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) Library.addFolder(u) }
+    var remove by remember { mutableStateOf<MusicFolder?>(null) }
+    Page("Music Folders", back) {
+        item { Row2(Icons.Rounded.CreateNewFolder, "Add folder", "Internal storage, SD card or USB storage. Tap and pick a folder.", { pick.launch(null) }) }
+        if (Library.scanning) item { Note("Scanning...\n" + Library.progress, Accent) }
+        if (Library.folders.isEmpty()) item { Note("No folders yet.") }
+        items(Library.folders) { f ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).clip(RoundedCornerShape(14.dp)).background(Pal.card).padding(14.dp)) {
+                Text(f.name, color = Pal.fg, fontWeight = FontWeight.Bold)
+                Text(if (f.error != null) f.error else "${f.count} audio files", color = if (f.error != null) Color(0xFFF87171) else Pal.dim, fontSize = 13.sp)
+                Row {
+                    TextButton({ Library.scan(f.uri) }, enabled = !Library.scanning) { Text("Refresh") }
+                    TextButton({ remove = f }) { Text("Remove") }
+                }
+            }
+        }
+        item { Note("Removing a folder only removes it from this app's library. Your files are never deleted.") }
+    }
+    remove?.let { f -> AlertDialog({ remove = null }, title = { Text("Remove folder?") }, text = { Text("${f.name}\nOnly the library entry is removed. Your files stay where they are.") },
+        confirmButton = { TextButton({ Library.removeFolder(f.uri); remove = null }) { Text("Remove") } }, dismissButton = { TextButton({ remove = null }) { Text("Cancel") } }) }
+}
+
+@Composable
+private fun SoundPage(back: () -> Unit) {
+    var adv by remember { mutableStateOf(false) }
+    var para by remember { mutableStateOf(false) }
+    var sel by remember { mutableStateOf(0) }
+    var saveName by remember { mutableStateOf("") }
+    Page("Equalizer and Sound", back) {
+        item {
+            val (txt, kind) = Engine.badge()
+            val col = if (kind == 0) Color(0xFF34D399) else if (kind == 1) Color(0xFFFBBF24) else Pal.dim
+            Text(txt + if (kind == 1) "\nDigital processing is active, so the output is not bit-perfect." else "", Modifier.padding(20.dp, 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(col.copy(alpha = .14f)).padding(14.dp), color = col, fontSize = 13.sp)
+        }
+        item { Opt(!Sound.dspOn, "Bit-perfect mode", "All processing bypassed") { Sound.setDspOn(false) } }
+        item { Opt(Sound.dspOn, "Audiophile DSP mode", "EQ, bass and profiles are applied") { Sound.setDspOn(true) } }
+        item { Label("KZ CASTOR PRO SILVER  -  HARMAN TARGET") }
+        item { Note("The reference profile adds nothing: flat EQ and zero bass boost. It does not claim to be a measured curve. Deep Bass and Powerful Bass are adjustable starting points built from the controls below.") }
+        items(3) { i ->
+            val sub = listOf("No extra bass. Balanced vocals and instruments.", "Stronger sub-bass (+3 dB at 80 Hz, +1.5 dB at 40 Hz). Clean mid-bass.", "Strong impact (+6 dB shelf, +1.5 dB mid-bass, punch). Vocals kept clear.")[i]
+            Opt(Sound.profile == i, Sound.profileNames[i].uppercase(), sub) { Sound.applyProfile(i) }
+        }
+        if (Sound.profile == 3) item { Note("Current profile: Custom (you changed a bass control).", Accent) }
+        item { Label("DEEP BASS ENHANCEMENT") }
+        item { Slide("${Sound.bass}%", Sound.bass / 100f, 0f..1f, "+%.1f dB".format(Sound.bassDb(Sound.bass))) { Sound.setBass((it * 100).roundToInt()) } }
+        item { Note("Low shelf at 80 Hz, Q 0.7. 0% = 0 dB, 20% = +1.2, 30% = +1.8, 50% = +3.0, 75% = +4.5, 100% = +6.0. The whole signal is lowered by the peak boost (${"%.1f".format(Sound.headroomDb)} dB now) so it cannot clip and does not get louder.") }
+        item { TextButton({ adv = !adv }) { Text(if (adv) "Hide advanced bass" else "Advanced bass control") } }
+        if (adv) {
+            item { Slide("Sub-bass", Sound.sub, -6f..6f, "%+.1f dB".format(Sound.sub)) { Sound.setSub((it * 2).roundToInt() / 2f) } }
+            item { Note("Peaking filter at 40 Hz (20-60 Hz region).") }
+            item { Slide("Mid-bass", Sound.mid, -6f..6f, "%+.1f dB".format(Sound.mid)) { Sound.setMid((it * 2).roundToInt() / 2f) } }
+            item { Note("Peaking filter at 100 Hz (60-150 Hz region).") }
+            item { Slide("Impact", Sound.impact / 100f, 0f..1f, "${Sound.impact}%") { Sound.setImpact((it * 100).roundToInt()) } }
+            item { Note("Adds a tight boost at 60 Hz (up to +4 dB) for punch. It is a tonal boost, not a transient shaper, so it changes the level of the kick and not its attack time.") }
+        }
+        item { Label("Equalizer presets") }
+        item {
+            FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Sound.presets.forEach { (n, b) -> FilterChip(Sound.presetName == n, { Sound.applyBands(n, b) }, { Text(n) }) }
+                Sound.userPresets.forEach { (n, b) -> FilterChip(Sound.presetName == n, { Sound.applyBands(n, b) }, { Text("★ $n") }, trailingIcon = { Icon(Icons.Rounded.Close, "Delete preset", Modifier.size(16.dp).clickable { Sound.deletePreset(n) }) }) }
+            }
+        }
+        item { Note("Presets other than Harman Reference and the Castor AutoEq ones are generic starting points, not measurements of your earphone.") }
+        item { Label("10-band graphic equalizer") }
+        items(10) { i ->
+            val b = Sound.bands[i]
+            Slide(if (b.hz >= 1000) "%.1fk".format(b.hz / 1000).replace(".0k", "k") else "%.0f".format(b.hz), b.gain, -12f..12f, "%+.1f".format(b.gain)) { Sound.setBand(i, b.copy(gain = (it * 2).roundToInt() / 2f)) }
+        }
+        item { TextButton({ para = !para }) { Text(if (para) "Hide parametric editor" else "Parametric editor (frequency, Q, filter type)") } }
+        if (para) {
+            item {
+                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(10) { i -> FilterChip(sel == i, { sel = i }, { Text("${i + 1}") }) } }
+                }
+            }
+            item {
+                val b = Sound.bands[sel]
+                Column {
+                    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Low shelf", "Peaking", "High shelf").forEachIndexed { t, n -> FilterChip(b.type == t, { Sound.setBand(sel, b.copy(type = t)) }, { Text(n) }) }
+                    }
+                    Slide("Freq", (ln(b.hz / 20.0) / ln(1000.0)).toFloat(), 0f..1f, if (b.hz >= 1000) "%.2fk".format(b.hz / 1000) else "%.0f Hz".format(b.hz)) { Sound.setBand(sel, b.copy(hz = (20.0 * 1000.0.pow(it.toDouble())).toFloat())) }
+                    Slide("Gain", b.gain, -12f..12f, "%+.1f dB".format(b.gain)) { Sound.setBand(sel, b.copy(gain = (it * 2).roundToInt() / 2f)) }
+                    Slide("Q", b.q, 0.3f..8f, "%.2f".format(b.q)) { Sound.setBand(sel, b.copy(q = (it * 20).roundToInt() / 20f)) }
+                }
+            }
+        }
+        item { Label("Preamp, tone and balance") }
+        item { Slide("Preamp", Sound.preamp, -12f..0f, "%.1f dB".format(Sound.preamp)) { Sound.setPreamp((it * 2).roundToInt() / 2f) } }
+        item { Slide("Bass", Sound.bassTrim, -6f..6f, "%+.1f dB".format(Sound.bassTrim)) { Sound.setBassTrim((it * 2).roundToInt() / 2f) } }
+        item { Slide("Treble", Sound.trebleTrim, -6f..6f, "%+.1f dB".format(Sound.trebleTrim)) { Sound.setTrebleTrim((it * 2).roundToInt() / 2f) } }
+        item { Slide("Balance", Sound.balance, -1f..1f, if (Sound.balance == 0f) "centre" else "%+.0f%%".format(Sound.balance * 100)) { Sound.setBalance((it * 20).roundToInt() / 20f) } }
+        item { Note("Balance and the tone controls work in Direct USB. On Android output only the EQ filters and bass are applied; balance is not.") }
+        item { Label("Save current EQ as a preset") }
+        item {
+            Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(saveName, { saveName = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("Preset name") })
+                TextButton({ if (Sound.savePreset(saveName)) saveName = "" }, enabled = saveName.isNotBlank()) { Text("Save") }
+            }
+        }
+        item { TextButton({ Sound.resetAll() }, Modifier.padding(horizontal = 12.dp)) { Text("Reset all sound settings") } }
+        item { Spacer(Modifier.height(40.dp)) }
+    }
+}

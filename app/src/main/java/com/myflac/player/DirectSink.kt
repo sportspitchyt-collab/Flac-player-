@@ -42,7 +42,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
             val err = Usb.open(ctx, inputFormat.sampleRate)
             if (err == null) {
                 direct = true; fmt = inputFormat; enc = e; ch = inputFormat.channelCount; hz = inputFormat.sampleRate
-                havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1
+                havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1; dsp.off()
                 Native.pause(!playing)
                 val bits = when (e) { C.ENCODING_PCM_16BIT -> "16-bit"; C.ENCODING_PCM_24BIT -> "24-bit"; C.ENCODING_PCM_32BIT -> "32-bit"; else -> "24-bit+" }
                 Engine.postDirectInfo("DIRECT USB  ·  $bits / ${hz / 1000.0} kHz  ·  ${Usb.name}")
@@ -59,7 +59,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
     override fun pause() { playing = false; if (direct) Native.pause(true); super.pause() }
 
     override fun flush() {
-        if (direct) { Native.flush(); havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1 }
+        if (direct) { Native.flush(); havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1; dsp.clear() }
         super.flush()
     }
 
@@ -91,15 +91,15 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
     }
 
     private fun setupDsp() {
-        val fs = Engine.activeFilters(); val pre = Engine.activePreamp()
-        if (Engine.eq == 0 || (fs.isEmpty() && pre == 0.0)) dsp.off() else dsp.setup(hz, fs, pre)
+        val c = Sound.chain
+        if (!c.active) dsp.off() else dsp.setup(hz, c.filters, c.preDb, c.l, c.r)
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
         if (!direct) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         if (Native.error() != 0) fail("USB error " + Native.error() + ". Direct USB turned off.")
         if (!havePts) { basePts = presentationTimeUs; written = 0; havePts = true }
-        if (dspVer != Engine.dspVersion) { dspVer = Engine.dspVersion; setupDsp() }
+        if (dspVer != Sound.version) { dspVer = Sound.version; setupDsp() }
         buffer.order(ByteOrder.LITTLE_ENDIAN)
         val bps = when (enc) { C.ENCODING_PCM_16BIT -> 2; C.ENCODING_PCM_24BIT -> 3; else -> 4 }
         val frameBytes = bps * ch

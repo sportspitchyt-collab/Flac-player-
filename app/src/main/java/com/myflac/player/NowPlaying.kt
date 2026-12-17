@@ -1,0 +1,260 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+package com.myflac.player
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.AudioManager
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.util.LruCache
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.*
+
+fun toggle() {
+    val p = Engine.player
+    if (p.isPlaying) p.pause() else { Engine.route(Engine.current); p.play() }
+}
+
+@Composable
+fun BadgeChip(onClick: () -> Unit) {
+    val (text, kind) = Engine.badge()
+    val col = when (kind) { 0 -> Color(0xFF34D399); 1 -> Color(0xFFFBBF24); else -> Color.White.copy(alpha = .7f) }
+    Text(text, Modifier.clip(RoundedCornerShape(50)).background(col.copy(alpha = .16f)).clickable(onClick = onClick).padding(12.dp, 5.dp), color = col, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+}
+
+@Composable
+fun AudioInfo(close: () -> Unit) {
+    val t = Engine.current
+    val direct = Engine.directInfo != null
+    val rows = listOf(
+        "Source format" to (t?.ext?.uppercase() ?: "-"),
+        "Source sample rate" to (if (t != null && t.rate > 0) "${t.rate / 1000.0} kHz" else "unknown"),
+        "Source bit depth" to (if (t != null && t.bits > 0) "${t.bits}-bit" else "n/a or unknown"),
+        "Bitrate" to (if (t != null && t.bitrate > 0) "${t.bitrate} kbps" else "unknown"),
+        "Channels" to (t?.channels?.toString() ?: "-"),
+        "Output device" to Engine.outputDevice(),
+        "Output sample rate" to (if (direct) "${Usb.rate / 1000.0} kHz (read back from the DAC)" else "not available (Android mixer decides)"),
+        "Output bit depth" to (if (direct) "32-bit USB slot, source ${t?.bits?.takeIf { it > 0 } ?: "?"}-bit left-aligned" else "not available"),
+        "Playback mode" to Engine.badge().first,
+        "Processing" to (if (Sound.dspActive) "EQ / bass / balance active" else "none"),
+        "Start of song" to (if (direct) "short fade-in (about 40 ms) after start or seek" else "n/a"))
+    AlertDialog(close, confirmButton = { TextButton(close) { Text("Close") } }, title = { Text("Audio information") }, text = {
+        Column { rows.forEach { (a, b) -> Column(Modifier.padding(vertical = 3.dp)) { Text(a, fontSize = 11.sp, color = Pal.dim); Text(b, fontSize = 14.sp) } } }
+    })
+}
+
+@Composable
+fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
+    val t = Engine.current ?: return
+    var view by remember { mutableStateOf(0) }
+    var pos by remember { mutableStateOf(0L) }
+    var dur by remember { mutableStateOf(0L) }
+    var drag by remember { mutableStateOf<Float?>(null) }
+    var timerMenu by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            pos = Engine.player.currentPosition
+            dur = Engine.player.duration.coerceAtLeast(0)
+            delay(250)
+        }
+    }
+    val scale by animateFloatAsState(if (Engine.playing) 1f else .78f, spring(dampingRatio = .6f, stiffness = 260f), label = "art")
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Crossfade(t.uri, animationSpec = tween(700), label = "bg") { Cover(it, Modifier.fillMaxSize().blur(90.dp), 96, 0.dp) }
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .58f)))
+        Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(close) { Icon(Icons.Rounded.KeyboardArrowDown, "Close", Modifier.size(38.dp), tint = Color.White.copy(alpha = .7f)) }
+                Spacer(Modifier.weight(1f))
+                BadgeChip { info = true }
+                Spacer(Modifier.weight(1f))
+                IconButton({ info = true }) { Icon(Icons.Rounded.Info, "Audio information", tint = Color.White.copy(alpha = .7f)) }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
+                var dx = 0f
+                detectHorizontalDragGestures({ dx = 0f }, { if (dx < -140) Engine.player.seekToNext() else if (dx > 140) Engine.player.seekToPrevious() }, { }, { _, d -> dx += d })
+            }, Alignment.Center) {
+                AnimatedContent(view, transitionSpec = { (fadeIn(tween(300)) + scaleIn(initialScale = .94f)) togetherWith fadeOut(tween(180)) }, label = "view") { v ->
+                    when (v) {
+                        1 -> LyricsView(t, pos)
+                        2 -> QueueView()
+                        else -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                            Cover(t.uri, Modifier.fillMaxWidth().aspectRatio(1f, matchHeightConstraintsFirst = true).scale(scale).shadow(30.dp, RoundedCornerShape(18.dp)), 900, 18.dp)
+                        }
+                    }
+                }
+            }
+            Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                Text(t.title, maxLines = 1, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.basicMarquee())
+                Text(t.artist + "  ·  " + t.album, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White.copy(alpha = .65f), fontSize = 15.sp)
+                Text((if (t.rate > 0) t.ext.uppercase() + "  " + (if (t.bits > 0) "${t.bits}-bit / " else "") + "${t.rate / 1000.0} kHz" else t.ext.uppercase()) + (Engine.directInfo?.let { "  ·  " + Usb.name } ?: ""),
+                    color = Accent, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
+            }
+            Slider(drag ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f, { drag = it },
+                onValueChangeFinished = { drag?.let { Engine.player.seekTo((it * dur).toLong()) }; drag = null },
+                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White))
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                Text(time(pos), color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
+                Text("-" + time(dur - pos), color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
+            }
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+                IconButton({ Engine.shuffle = !Engine.shuffle; Engine.player.shuffleModeEnabled = Engine.shuffle }) { Icon(Icons.Rounded.Shuffle, "Shuffle", tint = if (Engine.shuffle) Accent else Color.White.copy(alpha = .6f)) }
+                IconButton({ Engine.player.seekToPrevious() }, Modifier.size(56.dp)) { Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(44.dp), tint = Color.White) }
+                IconButton({ toggle() }, Modifier.size(72.dp)) { Icon(if (Engine.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", Modifier.size(62.dp), tint = Color.White) }
+                IconButton({ Engine.player.seekToNext() }, Modifier.size(56.dp)) { Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(44.dp), tint = Color.White) }
+                IconButton({ Engine.repeatMode = (Engine.repeatMode + 2) % 3; Engine.player.repeatMode = Engine.repeatMode }) {
+                    Icon(if (Engine.repeatMode == Player_REPEAT_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", tint = if (Engine.repeatMode != 0) Accent else Color.White.copy(alpha = .6f)) }
+            }
+            Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .09f)).padding(14.dp, 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("DEEP BASS ENHANCEMENT", Modifier.weight(1f), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("${Sound.bass}%  (+%.1f dB)".format(Sound.bassDb(Sound.bass)), color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Slider(Sound.bass / 100f, { Sound.setBass((it * 100).roundToInt()) }, colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent))
+                if (Sound.bass > 0 && Sound.dspActive) Text("Digital processing is on. Output is no longer bit-perfect. Level is lowered ${"%.1f".format(Sound.headroomDb)} dB to avoid clipping.", color = Color(0xFFFBBF24), fontSize = 10.sp, lineHeight = 13.sp)
+            }
+            Volume()
+            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), Arrangement.SpaceEvenly) {
+                IconButton({ view = if (view == 1) 0 else 1 }) { Icon(Icons.Rounded.Lyrics, "Lyrics", tint = if (view == 1) Accent else Color.White.copy(alpha = .6f)) }
+                IconButton({ Library.toggleFav(t) }) { Icon(if (t.id in Library.favs) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favorite", tint = if (t.id in Library.favs) Accent else Color.White.copy(alpha = .6f)) }
+                IconButton(openSound) { Icon(Icons.Rounded.Tune, "Equalizer", tint = if (Sound.dspActive) Accent else Color.White.copy(alpha = .6f)) }
+                Box {
+                    IconButton({ timerMenu = true }) { Icon(Icons.Rounded.Bedtime, "Sleep timer", tint = if (Engine.timer > 0) Accent else Color.White.copy(alpha = .6f)) }
+                    DropdownMenu(timerMenu, { timerMenu = false }) { listOf(0, 15, 30, 45, 60).forEach { m -> DropdownMenuItem({ Text(if (m == 0) "Timer off" else "$m minutes") }, { Engine.sleepIn(m); timerMenu = false }) } }
+                }
+                IconButton({ view = if (view == 2) 0 else 2 }) { Icon(Icons.Rounded.QueueMusic, "Queue", tint = if (view == 2) Accent else Color.White.copy(alpha = .6f)) }
+            }
+        }
+        if (info) AudioInfo { info = false }
+    }
+}
+
+const val Player_REPEAT_ONE = 1
+
+@Composable
+fun Volume() {
+    val c = LocalContext.current
+    val am = remember { c.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val max = remember { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var v by remember { mutableStateOf(am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max) }
+    LaunchedEffect(Unit) { while (true) { delay(700); v = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max } }
+    val direct = Engine.directInfo != null
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.VolumeDown, null, tint = Color.White.copy(alpha = .6f))
+        Slider(if (direct) Engine.directVolume else v,
+            { if (direct) Engine.changeDirectVolume(it) else { v = it; am.setStreamVolume(AudioManager.STREAM_MUSIC, (it * max).toInt(), 0) } },
+            Modifier.weight(1f).padding(horizontal = 8.dp), colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White.copy(alpha = .8f)))
+        if (direct) Text(Usb.dbText(Engine.directVolume), color = Color.White.copy(alpha = .6f), fontSize = 12.sp) else Icon(Icons.Rounded.VolumeUp, null, tint = Color.White.copy(alpha = .6f))
+    }
+}
+
+private val stamp = Regex("""\[(\d+):(\d+(?:[.:]\d+)?)]""")
+
+@Composable
+fun LyricsView(t: Track, pos: Long) {
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) Engine.setManualLyrics(t, u) }
+    val raw = Engine.lyrics
+    if (raw.isNullOrBlank()) {
+        Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+            Text("No lyrics for this song", color = Color.White.copy(alpha = .6f))
+            Text("Put a .lrc file next to it, or load one by hand.", color = Color.White.copy(alpha = .4f), fontSize = 12.sp)
+            TextButton({ pick.launch(arrayOf("*/*")) }) { Text("Load lyrics file") }
+        }
+        return
+    }
+    val lines = remember(raw) {
+        raw.lines().flatMap { line ->
+            val text = line.replace(stamp, "").trim()
+            stamp.findAll(line).map { m -> ((m.groupValues[1].toLong() * 60 + m.groupValues[2].replace(':', '.').toDouble()) * 1000).toLong() to text }.toList()
+        }.filter { it.second.isNotEmpty() }.sortedBy { it.first }
+    }
+    if (lines.isEmpty()) {
+        LazyColumn(Modifier.fillMaxSize()) { item { Text(raw, color = Color.White, fontSize = 22.sp, lineHeight = 34.sp) } }
+        return
+    }
+    val now = lines.indexOfLast { it.first <= pos }
+    val state = rememberLazyListState()
+    LaunchedEffect(now) { if (now >= 0) state.animateScrollToItem(now, -250) }
+    LazyColumn(Modifier.fillMaxSize(), state) {
+        items(lines.size) { i ->
+            val a by animateFloatAsState(if (i == now) 1f else .35f, tween(350), label = "line")
+            Text(lines[i].second, Modifier.fillMaxWidth().clickable { Engine.player.seekTo(lines[i].first) }.padding(vertical = 12.dp).alpha(a),
+                color = Color.White, fontSize = 27.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+fun QueueView() {
+    val list = Engine.queue
+    var save by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Queue (${list.size})", Modifier.weight(1f), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            TextButton({ save = true }, enabled = list.isNotEmpty()) { Text("Save") }
+            TextButton({ Engine.clearQueue() }, enabled = list.isNotEmpty()) { Text("Clear") }
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(list.size) { i ->
+                val t = list[i]
+                val on = i == Engine.player.currentMediaItemIndex
+                Row(Modifier.fillMaxWidth().clickable { Engine.player.seekTo(i, 0); Engine.player.play() }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Cover(t.uri, Modifier.size(42.dp), 96, 8.dp)
+                    Text(t.title, Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (on) Accent else Color.White, fontSize = 14.sp)
+                    IconButton({ Engine.moveInQueue(i, i - 1) }, Modifier.size(34.dp), enabled = i > 0) { Icon(Icons.Rounded.KeyboardArrowUp, "Move up", tint = Color.White.copy(alpha = .7f)) }
+                    IconButton({ Engine.moveInQueue(i, i + 1) }, Modifier.size(34.dp), enabled = i < list.size - 1) { Icon(Icons.Rounded.KeyboardArrowDown, "Move down", tint = Color.White.copy(alpha = .7f)) }
+                    IconButton({ Engine.removeFromQueue(i) }, Modifier.size(34.dp)) { Icon(Icons.Rounded.Close, "Remove", tint = Color.White.copy(alpha = .7f)) }
+                }
+            }
+        }
+    }
+    if (save) AlertDialog({ save = false }, title = { Text("Save queue as playlist") },
+        text = { OutlinedTextField(name, { name = it }, singleLine = true, placeholder = { Text("Playlist name") }) },
+        confirmButton = { TextButton({ if (Library.createPlaylist(name, list.map { it.id })) { name = ""; save = false } }) { Text("Save") } },
+        dismissButton = { TextButton({ save = false }) { Text("Cancel") } })
+}
+
+@Composable
+fun MiniPlayer(open: () -> Unit) {
+    val t = Engine.current ?: return
+    Row(Modifier.padding(10.dp, 6.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Pal.card).clickable(onClick = open).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Cover(t.uri, Modifier.size(46.dp), 128, 10.dp)
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.fg)
+            Text(Engine.badge().first, maxLines = 1, color = Pal.dim, fontSize = 10.sp)
+        }
+        IconButton({ toggle() }) { Icon(if (Engine.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", tint = Pal.fg) }
+        IconButton({ Engine.player.seekToNext() }) { Icon(Icons.Rounded.SkipNext, "Next", tint = Pal.fg) }
+    }
+}

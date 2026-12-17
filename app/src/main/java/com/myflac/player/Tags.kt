@@ -5,12 +5,12 @@ import android.net.Uri
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 
-class Flac(val tags: Map<String, String>, val picture: ByteArray?, val rate: Int, val channels: Int, val bits: Int)
+class Flac(val tags: Map<String, String>, val picture: ByteArray?, val rate: Int, val channels: Int, val bits: Int, val total: Long)
 
 fun readFlac(c: Context, u: Uri, withPicture: Boolean): Flac {
     val tags = HashMap<String, String>()
     var pic: ByteArray? = null
-    var rate = 0; var ch = 0; var bits = 0
+    var rate = 0; var ch = 0; var bits = 0; var total = 0L
     fun b(a: ByteArray, p: Int) = a[p].toInt() and 255
     fun le(a: ByteArray, p: Int) = b(a, p) or (b(a, p + 1) shl 8) or (b(a, p + 2) shl 16) or (b(a, p + 3) shl 24)
     fun be(a: ByteArray, p: Int) = (b(a, p) shl 24) or (b(a, p + 1) shl 16) or (b(a, p + 2) shl 8) or b(a, p + 3)
@@ -33,6 +33,7 @@ fun readFlac(c: Context, u: Uri, withPicture: Boolean): Flac {
                             rate = (b(d, 10) shl 12) or (b(d, 11) shl 4) or (b(d, 12) shr 4)
                             ch = ((b(d, 12) shr 1) and 7) + 1
                             bits = (((b(d, 12) and 1) shl 4) or (b(d, 13) shr 4)) + 1
+                            total = ((b(d, 13) and 15).toLong() shl 32) or (b(d, 14).toLong() shl 24) or (b(d, 15).toLong() shl 16) or (b(d, 16).toLong() shl 8) or b(d, 17).toLong()
                         }
                         4 -> {
                             var p = 4 + le(d, 0)
@@ -57,5 +58,5 @@ fun readFlac(c: Context, u: Uri, withPicture: Boolean): Flac {
             }
         }
     } catch (_: Exception) {}
-    return Flac(tags, pic, rate, ch, bits)
+    return Flac(tags, pic, rate, ch, bits, total)
 }

@@ -1,8 +1,11 @@
 @file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.myflac.player
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbManager
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -11,8 +14,6 @@ import android.media.audiofx.DynamicsProcessing
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.provider.DocumentsContract
-import android.provider.DocumentsContract.Document
 import androidx.compose.runtime.*
 import androidx.media3.common.*
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -21,11 +22,10 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import org.json.JSONObject
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
-import kotlin.math.*
-
-data class Track(val uri: Uri, val title: String, val artist: String, val album: String, val no: Int, val lrc: Uri?)
+import kotlin.math.pow
 
 object Engine {
     private lateinit var app: Context
@@ -33,26 +33,19 @@ object Engine {
     private lateinit var am: AudioManager
     private val h = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
-    var tracks by mutableStateOf(listOf<Track>())
     var queue by mutableStateOf(listOf<Track>())
     var current by mutableStateOf<Track?>(null)
-    var info by mutableStateOf<Flac?>(null)
     var lyrics by mutableStateOf<String?>(null)
     var playing by mutableStateOf(false)
     var shuffle by mutableStateOf(false)
     var repeatMode by mutableStateOf(Player.REPEAT_MODE_OFF)
-    var scanning by mutableStateOf(false)
     var output by mutableStateOf("")
-    var pickContext: Context? = null
-    var eq by mutableStateOf(0)
     var timer by mutableStateOf(0)
     var directWanted by mutableStateOf(false)
     var directInfo by mutableStateOf<String?>(null)
     var directVolume by mutableStateOf(0.15f)
     var notice by mutableStateOf("")
-    var favs by mutableStateOf(setOf<String>())
-    val gains = mutableStateListOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
-    @Volatile var dspVersion = 0
+    var themeMode by mutableStateOf(0)
     private var fx: DynamicsProcessing? = null
     private var bpDevice: AudioDeviceInfo? = null
     private var started = false
@@ -73,10 +66,11 @@ object Engine {
         val p = prefs()
         directWanted = p.getBoolean("direct", false)
         directVolume = p.getFloat("dvol", 0.15f)
+        themeMode = p.getInt("theme", 0)
         Usb.volume = directVolume
-        eq = p.getInt("eq", 0)
-        p.getString("eqc", null)?.split(",")?.forEachIndexed { i, s -> if (i < 10) gains[i] = s.toFloatOrNull() ?: 0f }
-        favs = p.getStringSet("favs", emptySet())!!.toSet()
+        Sound.init(app)
+        Sound.onChanged = { h.removeCallbacks(reapplyFx); h.postDelayed(reapplyFx, 400) }
+        Library.init(app)
         val factory = object : DefaultRenderersFactory(app) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
                 DirectSink(context, DefaultAudioSink.Builder(context).setEnableFloatOutput(true).setEnableAudioTrackPlaybackParams(false).build())
@@ -88,74 +82,100 @@ object Engine {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) { changed() }
-            override fun onPlayerError(error: PlaybackException) { output = "Error: " + error.errorCodeName }
+            override fun onPlayerError(error: PlaybackException) { output = "Error: " + error.errorCodeName; notice = "Playback error: " + error.errorCodeName }
         })
-        p.getString("folder", null)?.let { load(Uri.parse(it)) }
+        val usbFilter = IntentFilter().apply { addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED); addAction(UsbManager.ACTION_USB_DEVICE_DETACHED) }
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, i: Intent) {
+                when (i.action) {
+                    UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                        val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
+                        if (d != null && d.vendorId == 0x3302 && d.productId == 0x33a7) {
+                            if (player.isPlaying) player.pause()
+                            Usb.close(); directInfo = null
+                            notice = "Spark disconnected. Playback paused."
+                            if (player.mediaItemCount > 0) reapply(false)
+                        }
+                    }
+                    UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                        val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
+                        if (d != null && d.vendorId == 0x3302 && d.productId == 0x33a7 && directWanted) {
+                            if (Usb.ready(app)) { notice = "Spark reconnected."; if (player.mediaItemCount > 0) reapply(false) }
+                            else { Usb.ask(app); notice = "Spark connected. Allow USB access to use Direct USB." }
+                        }
+                    }
+                    "com.myflac.player.USB" -> if (directWanted && Usb.ready(app)) { notice = "USB access granted."; if (player.mediaItemCount > 0) reapply(false) }
+                }
+            }
+        }
+        app.registerReceiver(rx, usbFilter, Context.RECEIVER_EXPORTED)
+        app.registerReceiver(rx, IntentFilter("com.myflac.player.USB"), Context.RECEIVER_NOT_EXPORTED)
         applyAndroidEq()
     }
 
-    fun load(tree: Uri) {
-        prefs().edit().putString("folder", tree.toString()).apply()
-        scanning = true
-        thread {
-            val files = ArrayList<Pair<String, String>>()
-            fun walk(id: String) {
-                app.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id),
-                    arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null, null, null)?.use {
-                    while (it.moveToNext())
-                        if (it.getString(2) == Document.MIME_TYPE_DIR) walk(it.getString(0)) else files.add(it.getString(0) to it.getString(1))
-                }
-            }
-            val out = try {
-                walk(DocumentsContract.getTreeDocumentId(tree))
-                val lrc = files.filter { it.second.endsWith(".lrc", true) }.associate { it.first.substringBeforeLast('.') to it.first }
-                files.filter { it.second.endsWith(".flac", true) }.map { (id, name) ->
-                    val u = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                    val t = readFlac(app, u, false).tags
-                    Track(u, t["TITLE"] ?: name.substringBeforeLast('.'), t["ARTIST"] ?: "Unknown artist", t["ALBUM"] ?: "Unknown album",
-                        t["TRACKNUMBER"]?.substringBefore('/')?.toIntOrNull() ?: 0,
-                        lrc[id.substringBeforeLast('.')]?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it) })
-                }.sortedBy { it.title.lowercase() }
-            } catch (_: Exception) { emptyList() }
-            h.post { tracks = out; scanning = false }
-        }
-    }
+    private fun item(t: Track) = MediaItem.Builder().setUri(t.uri).setMediaId(t.id)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(t.title).setArtist(t.artist).setAlbumTitle(t.album).build()).build()
 
+    // ---- playback and queue ----
     fun play(list: List<Track>, i: Int, shuffled: Boolean = false) {
         if (list.isEmpty()) return
         queue = list
         shuffle = shuffled
         player.shuffleModeEnabled = shuffled
-        player.setMediaItems(list.map {
-            MediaItem.Builder().setUri(it.uri).setMediaId(it.uri.toString())
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist).setAlbumTitle(it.album).build()).build()
-        }, i, 0)
+        player.setMediaItems(list.map { item(it) }, i, 0)
         player.prepare()
         player.play()
         changed()
     }
 
+    fun addToQueue(t: Track) {
+        if (queue.isEmpty()) { play(listOf(t), 0); return }
+        queue = queue + t
+        player.addMediaItem(item(t))
+    }
+
+    fun playNext(t: Track) {
+        if (queue.isEmpty()) { play(listOf(t), 0); return }
+        val at = (player.currentMediaItemIndex + 1).coerceIn(0, queue.size)
+        queue = queue.toMutableList().also { it.add(at, t) }
+        player.addMediaItem(at, item(t))
+    }
+
+    fun removeFromQueue(i: Int) {
+        if (i !in queue.indices) return
+        queue = queue.toMutableList().also { it.removeAt(i) }
+        player.removeMediaItem(i)
+        if (queue.isEmpty()) current = null
+    }
+
+    fun moveInQueue(from: Int, to: Int) {
+        if (from !in queue.indices || to !in queue.indices || from == to) return
+        queue = queue.toMutableList().also { it.add(to, it.removeAt(from)) }
+        player.moveMediaItem(from, to)
+    }
+
+    fun clearQueue() { player.stop(); player.clearMediaItems(); queue = emptyList(); current = null; lyrics = null }
+
     private fun changed() {
-        val id = player.currentMediaItem?.mediaId
-        val t = queue.firstOrNull { it.uri.toString() == id }
+        val t = queue.getOrNull(player.currentMediaItemIndex)
         current = t
-        info = null
         lyrics = null
         if (t == null) return
+        Library.played(t)
         thread {
-            val f = readFlac(app, t.uri, false)
-            var l = f.tags["LYRICS"] ?: f.tags["UNSYNCEDLYRICS"]
-            if (t.lrc != null) try {
-                l = app.contentResolver.openInputStream(t.lrc)!!.use { String(it.readBytes()) }
-            } catch (_: Exception) {}
-            h.post { if (current == t) { info = f; lyrics = l; route(f) } }
+            var l: String? = if (t.ext == "flac") readFlac(app, t.uri, false).tags.let { it["LYRICS"] ?: it["UNSYNCEDLYRICS"] } else null
+            val manual = try { JSONObject(prefs().getString("lrcmap", "{}")!!).optString(t.id, "") } catch (_: Exception) { "" }
+            val src = manual.ifEmpty { t.lrc ?: "" }
+            if (src.isNotEmpty()) try { l = app.contentResolver.openInputStream(Uri.parse(src))!!.use { String(it.readBytes()) } } catch (_: Exception) {}
+            h.post { if (current == t) { lyrics = l; route(t) } }
         }
     }
 
-    fun toggleFav(t: Track) {
-        val k = t.uri.toString()
-        favs = if (k in favs) favs - k else favs + k
-        prefs().edit().putStringSet("favs", favs).apply()
+    fun setManualLyrics(t: Track, u: Uri) {
+        try { app.contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        val m = try { JSONObject(prefs().getString("lrcmap", "{}")!!) } catch (_: Exception) { JSONObject() }
+        prefs().edit().putString("lrcmap", m.put(t.id, u.toString()).toString()).apply()
+        thread { try { val s = app.contentResolver.openInputStream(u)!!.use { String(it.readBytes()) }; h.post { if (current == t) lyrics = s } } catch (_: Exception) {} }
     }
 
     private fun clearBitPerfect() {
@@ -165,20 +185,20 @@ object Engine {
 
     val directReady get() = directWanted && Usb.ready(app)
 
-    /** Android bit-perfect path. Not used while Direct USB is on. */
-    fun route(f: Flac?) {
+    /** Android's own bit-perfect path. Only used when Direct USB is off. */
+    fun route(t: Track?) {
         clearBitPerfect()
         if (directReady) { output = "Direct USB"; return }
         val d = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE }
         output = when {
-            eq != 0 -> "Android output, EQ on"
+            Sound.dspActive -> "Android output, DSP on"
             d == null -> "Android output, no USB DAC"
-            f == null || f.bits != 16 -> "Android output"
+            t == null || t.bits != 16 || t.rate <= 0 -> "Android output"
             else -> {
                 val m = am.getSupportedMixerAttributes(d).firstOrNull {
                     it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
-                        it.format.sampleRate == f.rate && it.format.channelCount == f.channels &&
+                        it.format.sampleRate == t.rate && it.format.channelCount == t.channels &&
                         it.format.encoding == AudioFormat.ENCODING_PCM_16BIT
                 }
                 val ok = m != null && try { am.setPreferredMixerAttributes(media, d, m) } catch (_: Exception) { false }
@@ -186,6 +206,24 @@ object Engine {
             }
         }
     }
+
+    /** Text and colour (0 green, 1 amber, 2 grey) for the path badge. Only claims what the code verified. */
+    fun badge(): Pair<String, Int> {
+        val t = current
+        return when {
+            directInfo != null && Sound.dspActive -> "DSP ACTIVE  ·  not bit-perfect" to 1
+            directInfo != null -> (if (t == null || t.lossless) "BIT-PERFECT  ·  direct USB" else "DIRECT USB  ·  decoded PCM unmodified") to 0
+            Sound.dspActive -> "DSP ACTIVE  ·  Android output" to 1
+            output.startsWith("Bit-perfect") -> "Android bit-perfect (requested)" to 2
+            else -> "Android output" to 2
+        }
+    }
+
+    fun outputDevice(): String =
+        if (directInfo != null) Usb.name else {
+            val d = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE }
+            if (d != null) (d.productName?.toString() ?: "USB audio") + " (via Android)" else "Android default output"
+        }
 
     fun setDirect(on: Boolean) {
         notice = ""
@@ -196,14 +234,16 @@ object Engine {
         directWanted = on
         prefs().edit().putBoolean("direct", on).apply()
         applyAndroidEq()
-        reapply()
+        reapply(null)
     }
 
-    private fun reapply() {
-        if (player.mediaItemCount == 0) { route(info); return }
-        val i = player.currentMediaItemIndex; val pos = player.currentPosition; val was = player.playWhenReady
+    /** Restarts the audio path for the current song so a changed output takes effect. */
+    fun reapply(keepPlaying: Boolean?) {
+        if (player.mediaItemCount == 0) { route(current); return }
+        val i = player.currentMediaItemIndex; val pos = player.currentPosition
+        val was = keepPlaying ?: player.playWhenReady
         player.stop(); player.prepare(); player.seekTo(i, pos); player.playWhenReady = was
-        route(info)
+        route(current)
     }
 
     fun changeDirectVolume(f: Float) {
@@ -213,6 +253,7 @@ object Engine {
         io.execute { if (Usb.isOpen) Usb.applyVolume(f) }
     }
 
+    fun setTheme(m: Int) { themeMode = m; prefs().edit().putInt("theme", m).apply() }
     fun releaseAll() { player.stop(); clearBitPerfect() }
 
     private val sleep = Runnable { player.pause(); timer = 0 }
@@ -222,87 +263,24 @@ object Engine {
         if (minutes > 0) h.postDelayed(sleep, minutes * 60_000L)
     }
 
-    // ---- Equalizer ----
-    val eqNames = listOf("Off", "Harman (Super Review)", "Harman (Harpo)", "Harman (ToneDeafMonk)", "Custom")
-    val bandNames = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
-    private val bandHz = doubleArrayOf(31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
-    val shapes = listOf(
-        "Flat" to listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
-        "Bass" to listOf(6f, 5f, 4f, 2f, 0f, 0f, 0f, 0f, 0f, 0f),
-        "Vocal" to listOf(-2f, -2f, -1f, 0f, 2f, 3f, 3f, 1f, 0f, -1f),
-        "Treble" to listOf(0f, 0f, 0f, 0f, 0f, 0f, 1f, 3f, 5f, 6f),
-        "V-shape" to listOf(5f, 4f, 2f, 0f, -2f, -2f, 0f, 2f, 4f, 5f))
-    private val preamp = floatArrayOf(0f, -3.3f, -3.1f, -2.8f)
-    private fun f(vararg v: Double) = v
-    private val filters = listOf(listOf(),
-        listOf(f(0.0,105.0,.5,.7),f(1.0,528.0,5.3,.55),f(1.0,144.0,-8.0,.37),f(1.0,324.0,3.7,1.46),f(1.0,1974.0,.8,2.19),f(2.0,10000.0,-1.1,.7),f(1.0,5224.0,-1.7,4.99),f(1.0,38.0,-.3,1.94),f(1.0,70.0,.3,2.0),f(1.0,6268.0,.9,6.0)),
-        listOf(f(0.0,105.0,-5.3,.7),f(1.0,146.0,-6.8,.51),f(1.0,556.0,4.1,.63),f(1.0,4493.0,2.6,1.83),f(1.0,297.0,2.5,1.41),f(2.0,10000.0,-2.5,.7),f(1.0,6799.0,2.1,5.25),f(1.0,2642.0,-1.5,3.74),f(1.0,38.0,-.3,2.02),f(1.0,2017.0,.5,4.27)),
-        listOf(f(0.0,105.0,5.9,.7),f(1.0,63.0,-6.4,.34),f(1.0,344.0,5.1,.88),f(1.0,165.0,-3.0,.47),f(1.0,742.0,2.0,.87),f(2.0,10000.0,-2.8,.7),f(1.0,6580.0,2.3,6.0),f(1.0,5359.0,-1.6,5.4),f(1.0,3967.0,.9,4.08),f(1.0,2938.0,-.7,4.52)))
+    private val reapplyFx = Runnable { applyAndroidEq(); route(current) }
 
-    fun activeFilters(): List<DoubleArray> =
-        if (eq == 4) bandHz.indices.filter { gains[it] != 0f }.map { doubleArrayOf(1.0, bandHz[it], gains[it].toDouble(), 1.41) }
-        else filters[eq.coerceIn(0, 3)]
-
-    fun activePreamp(): Double =
-        if (eq == 4) { val m = gains.maxOrNull() ?: 0f; if (m > 0f) -(m + 1.0) else 0.0 } else preamp[eq.coerceIn(0, 3)].toDouble()
-
-    private fun gainAt(fs: List<DoubleArray>, hz: Double): Double {
-        var total = 0.0
-        val w = 2 * PI * hz / 48000
-        fun power(x: Double, y: Double, z: Double): Double {
-            val re = x + y * cos(w) + z * cos(2 * w); val im = y * sin(w) + z * sin(2 * w)
-            return re * re + im * im
-        }
-        for (p in fs) {
-            val a = 10.0.pow(p[2] / 40); val w0 = 2 * PI * p[1] / 48000
-            val cs = cos(w0); val al = sin(w0) / (2 * p[3]); val k = 2 * sqrt(a) * al
-            total += if (p[0] == 1.0) 10 * log10(power(1 + al * a, -2 * cs, 1 - al * a) / power(1 + al / a, -2 * cs, 1 - al / a))
-            else {
-                val g = if (p[0] == 0.0) 1.0 else -1.0
-                10 * log10(power(a * ((a + 1) - g * (a - 1) * cs + k), 2 * g * a * ((a - 1) - g * (a + 1) * cs), a * ((a + 1) - g * (a - 1) * cs - k)) /
-                    power((a + 1) + g * (a - 1) * cs + k, -2 * g * ((a - 1) + g * (a + 1) * cs), (a + 1) + g * (a - 1) * cs - k))
-            }
-        }
-        return total
-    }
-
-    private val reapplyFx = Runnable { applyAndroidEq() }
-
-    /** Equalizer for the normal Android output. Direct USB applies the same filters inside our own path. */
+    /** Equalizer for the normal Android output. Direct USB applies the same chain inside our own path. */
     private fun applyAndroidEq() {
         fx?.release(); fx = null
-        if (eq == 0 || directWanted) return
+        val c = Sound.chain
+        if (!c.active || directWanted) return
         try {
             val n = 64
-            val fs = activeFilters()
             val cfg = DynamicsProcessing.Config.Builder(DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, true, n, false, 0, false, 0, false).build()
             val e = DynamicsProcessing.Eq(true, true, n)
             for (j in 0 until n)
-                e.setBand(j, DynamicsProcessing.EqBand(true, (20 * 1000.0.pow((j + 1.0) / n)).toFloat(), gainAt(fs, 20 * 1000.0.pow((j + .5) / n)).toFloat()))
+                e.setBand(j, DynamicsProcessing.EqBand(true, (20 * 1000.0.pow((j + 1.0) / n)).toFloat(), Sound.gainAt(c.filters, 20 * 1000.0.pow((j + .5) / n)).toFloat()))
             cfg.setPreEqAllChannelsTo(e)
-            cfg.setInputGainAllChannelsTo(activePreamp().toFloat())
+            cfg.setInputGainAllChannelsTo(c.preDb.toFloat())
             fx = DynamicsProcessing(0, player.audioSessionId, cfg).apply { enabled = true }
-        } catch (_: Exception) { eq = 0 }
+        } catch (_: Exception) { notice = "This phone refused the Android-path EQ. Use Direct USB for DSP." }
     }
-
-    fun selectEq(i: Int) {
-        eq = i
-        prefs().edit().putInt("eq", i).apply()
-        dspVersion++
-        applyAndroidEq()
-        route(info)
-    }
-
-    fun setBand(i: Int, g: Float) {
-        gains[i] = g
-        if (eq != 4) { eq = 4; prefs().edit().putInt("eq", 4).apply() }
-        prefs().edit().putString("eqc", gains.joinToString(",")).apply()
-        dspVersion++
-        h.removeCallbacks(reapplyFx)
-        h.postDelayed(reapplyFx, 400)
-    }
-
-    fun setShape(v: List<Float>) { v.forEachIndexed { i, g -> gains[i] = g }; setBand(0, v[0]) }
 }
 
 class PlaybackService : MediaSessionService() {
