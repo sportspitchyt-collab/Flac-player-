@@ -46,6 +46,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -54,6 +56,12 @@ class MainActivity : ComponentActivity() {
     private var controller: ListenableFuture<MediaController>? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val crashFile = java.io.File(filesDir, "crash.txt")
+        val old = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { th, e ->
+            try { crashFile.writeText(android.util.Log.getStackTraceString(e)) } catch (_: Throwable) {}
+            old?.uncaughtException(th, e)
+        }
         Engine.init(this)
         enableEdgeToEdge()
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -79,6 +87,14 @@ fun App() {
     var pageBack by remember { mutableStateOf("") }
     val c = LocalContext.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) Library.addFolder(u) }
+    val crashFile = remember { java.io.File(c.filesDir, "crash.txt") }
+    var crash by remember { mutableStateOf(if (crashFile.exists()) crashFile.readText().take(3500) else null) }
+    crash?.let { text ->
+        AlertDialog({ crash = null; crashFile.delete() }, title = { Text("The app crashed last time") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(text, fontSize = 10.sp, lineHeight = 13.sp) } },
+            confirmButton = { TextButton({ c.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("crash", text)); Toast_(c, "Copied") }) { Text("Copy") } },
+            dismissButton = { TextButton({ crash = null; crashFile.delete() }) { Text("Close") } })
+    }
     BackHandler(page != "" || open || detail != null) {
         when {
             page != "" -> { page = pageBack; pageBack = "" }
