@@ -70,6 +70,7 @@ fun AudioInfo(close: () -> Unit) {
         "ReplayGain applied" to (if (Engine.rgNowState != 0.0) "%+.1f dB (%s)".format(Engine.rgNowState, if (Engine.rgMode == 2) "album" else "track") else if (Engine.rgMode == 0) "off" else "none (no tag in this file)"),
         "Crossfeed" to listOf("off", "light", "medium", "strong")[Sound.cross],
         "USB underruns" to (if (direct) Native.under().toString() + " (gaps in the stream)" else "n/a"),
+        "USB bus errors" to (if (direct) Native.isoErr().toString() + " (packets the DAC link dropped)" else "n/a"),
         "Clipped samples" to (if (direct) DirectSink.clips.toString() else "n/a"),
         "Start of song" to (if (direct) "short fade-in (about 40 ms) after start or seek" else "n/a"))
     AlertDialog(close, confirmButton = { TextButton(close) { Text("Close") } }, title = { Text("Audio information") }, text = {
