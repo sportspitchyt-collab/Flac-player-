@@ -86,6 +86,7 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
     var drag by remember { mutableStateOf<Float?>(null) }
     var timerMenu by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
+    var speedDlg by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
             pos = Engine.player.currentPosition
@@ -130,9 +131,12 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
             Slider(drag ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f, { drag = it },
                 onValueChangeFinished = { drag?.let { Engine.player.seekTo((it * dur).toLong()) }; drag = null },
                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White))
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text(time(pos), color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
-                Text("-" + time(dur - pos), color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
+                Text(speedText(Engine.speed),
+                    Modifier.clip(RoundedCornerShape(50)).background(if (Engine.speed == 1f) Color.White.copy(alpha = .1f) else Accent.copy(alpha = .3f)).clickable { speedDlg = true }.padding(12.dp, 4.dp),
+                    color = if (Engine.speed == 1f) Color.White.copy(alpha = .8f) else Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("-" + time(((dur - pos) / Engine.speed).toLong()), color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
             }
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                 IconButton({ Engine.shuffle = !Engine.shuffle; Engine.player.shuffleModeEnabled = Engine.shuffle }) { Icon(Icons.Rounded.Shuffle, "Shuffle", tint = if (Engine.shuffle) Accent else Color.White.copy(alpha = .6f)) }
@@ -168,6 +172,7 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
             }
         }
         if (info) AudioInfo { info = false }
+        if (speedDlg) SpeedDialog { speedDlg = false }
     }
 }
 
@@ -193,37 +198,62 @@ fun Volume() {
 private val stamp = Regex("""\[(\d+):(\d+(?:[.:]\d+)?)]""")
 
 @Composable
-fun LyricsView(t: Track, pos: Long) {
+fun LyricsView(t: Track, rawPos: Long) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) Engine.setManualLyrics(t, u) }
+    var paste by remember { mutableStateOf(false) }
+    var text by remember { mutableStateOf("") }
+    val pos = rawPos + Engine.lyricsOffset
     val raw = Engine.lyrics
-    if (raw.isNullOrBlank()) {
-        Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-            Text("No lyrics for this song", color = Color.White.copy(alpha = .6f))
-            Text("Put a .lrc file next to it, or load one by hand.", color = Color.White.copy(alpha = .4f), fontSize = 12.sp)
-            TextButton({ pick.launch(arrayOf("*/*")) }) { Text("Load lyrics file") }
+    val synced = !raw.isNullOrBlank() && stamp.containsMatchIn(raw)
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ pick.launch(arrayOf("*/*")) }) { Text("Change file", fontSize = 12.sp) }
+            TextButton({ text = raw ?: ""; paste = true }) { Text("Type / paste", fontSize = 12.sp) }
+            TextButton({ Engine.resetLyrics(t) }) { Text("Automatic", fontSize = 12.sp) }
+            TextButton({ Engine.setLyricsSize(Engine.lyricsSize - 0.1f) }) { Text("A-", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+            TextButton({ Engine.setLyricsSize(Engine.lyricsSize + 0.1f) }) { Text("A+", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+            if (synced) {
+                TextButton({ Engine.setLyricsOffset(t, Engine.lyricsOffset - 500) }) { Text("-0.5 s", fontSize = 12.sp) }
+                Text("%+.1f s".format(Engine.lyricsOffset / 1000.0), color = Accent, fontSize = 12.sp)
+                TextButton({ Engine.setLyricsOffset(t, Engine.lyricsOffset + 500) }) { Text("+0.5 s", fontSize = 12.sp) }
+            }
         }
-        return
-    }
-    val lines = remember(raw) {
-        raw.lines().flatMap { line ->
-            val text = line.replace(stamp, "").trim()
-            stamp.findAll(line).map { m -> ((m.groupValues[1].toLong() * 60 + m.groupValues[2].replace(':', '.').toDouble()) * 1000).toLong() to text }.toList()
-        }.filter { it.second.isNotEmpty() }.sortedBy { it.first }
-    }
-    if (lines.isEmpty()) {
-        LazyColumn(Modifier.fillMaxSize()) { item { Text(raw, color = Color.White, fontSize = 22.sp, lineHeight = 34.sp) } }
-        return
-    }
-    val now = lines.indexOfLast { it.first <= pos }
-    val state = rememberLazyListState()
-    LaunchedEffect(now) { if (now >= 0) state.animateScrollToItem(now, -250) }
-    LazyColumn(Modifier.fillMaxSize(), state) {
-        items(lines.size) { i ->
-            val a by animateFloatAsState(if (i == now) 1f else .35f, tween(350), label = "line")
-            Text(lines[i].second, Modifier.fillMaxWidth().clickable { Engine.player.seekTo(lines[i].first) }.padding(vertical = 12.dp).alpha(a),
-                color = Color.White, fontSize = 27.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
+        if (Engine.lyricsFrom.isNotEmpty()) Text("Lyrics: " + Engine.lyricsFrom + if (synced) "  ·  + shows lines sooner" else "", color = Color.White.copy(alpha = .4f), fontSize = 11.sp)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (raw.isNullOrBlank()) {
+                Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+                    Text("No lyrics for this song", color = Color.White.copy(alpha = .6f))
+                    Text("Put a .lrc file next to it, or choose a file, or paste the words.", color = Color.White.copy(alpha = .4f), fontSize = 12.sp)
+                }
+            } else {
+                val lines = remember(raw) {
+                    raw.lines().flatMap { line ->
+                        val tx = line.replace(stamp, "").trim()
+                        stamp.findAll(line).map { m -> ((m.groupValues[1].toLong() * 60 + m.groupValues[2].replace(':', '.').toDouble()) * 1000).toLong() to tx }.toList()
+                    }.filter { it.second.isNotEmpty() }.sortedBy { it.first }
+                }
+                if (lines.isEmpty()) {
+                    LazyColumn(Modifier.fillMaxSize()) { item { Text(raw, color = Color.White, fontSize = (22 * Engine.lyricsSize).sp, lineHeight = (34 * Engine.lyricsSize).sp) } }
+                } else {
+                    val now = lines.indexOfLast { it.first <= pos }
+                    val state = rememberLazyListState()
+                    LaunchedEffect(now) { if (now >= 0) state.animateScrollToItem(now, -250) }
+                    LazyColumn(Modifier.fillMaxSize(), state) {
+                        items(lines.size) { i ->
+                            val a by animateFloatAsState(if (i == now) 1f else .35f, tween(350), label = "line")
+                            val sc by animateFloatAsState(if (i == now) 1f else .94f, spring(dampingRatio = .8f, stiffness = 300f), label = "lines")
+                            Text(lines[i].second, Modifier.fillMaxWidth().clickable { Engine.player.seekTo((lines[i].first - Engine.lyricsOffset).coerceAtLeast(0)) }.padding(vertical = 12.dp).alpha(a).scale(sc),
+                                color = Color.White, fontSize = (27 * Engine.lyricsSize).sp, lineHeight = (34 * Engine.lyricsSize).sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
         }
     }
+    if (paste) AlertDialog({ paste = false }, title = { Text("Lyrics for this song") },
+        text = { OutlinedTextField(text, { text = it }, Modifier.heightIn(min = 200.dp), placeholder = { Text("Paste plain words, or lines like [01:23.45] words") }) },
+        confirmButton = { TextButton({ Engine.setPastedLyrics(t, text); paste = false }) { Text("Save") } },
+        dismissButton = { TextButton({ paste = false }) { Text("Cancel") } })
 }
 
 @Composable
@@ -270,3 +300,22 @@ fun MiniPlayer(open: () -> Unit) {
         IconButton({ Engine.player.seekToNext() }) { Icon(Icons.Rounded.SkipNext, "Next", tint = Pal.fg) }
     }
 }
+
+@Composable
+fun SpeedDialog(close: () -> Unit) {
+    AlertDialog(close, title = { Text("Playback speed") },
+        text = {
+            Column {
+                Text(speedText(Engine.speed), color = Accent, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Slider(Engine.speed, { Engine.setSpeed((it * 20).roundToInt() / 20f) }, valueRange = 0.5f..2f, steps = 29)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { s -> FilterChip(Engine.speed == s, { Engine.setSpeed(s) }, { Text(if (s == 1f) "1×" else "$s×".replace(".0×", "×")) }) }
+                }
+                Text("Pitch stays the same. In Direct USB this is processing, so output is not bit-perfect. On Android output only 16-bit files change speed.", color = Color.Gray, fontSize = 11.sp, lineHeight = 14.sp, modifier = Modifier.padding(top = 10.dp))
+            }
+        },
+        confirmButton = { TextButton(close) { Text("Done") } },
+        dismissButton = { TextButton({ Engine.setSpeed(1f) }) { Text("Reset to 1×") } })
+}
+
+fun speedText(s: Float): String = if (s == s.toInt().toFloat()) "${s.toInt()}×" else "%.2f".format(s).trimEnd('0') + "×"

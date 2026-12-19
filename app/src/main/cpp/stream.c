@@ -1,4 +1,4 @@
-/* Isochronous PCM streamer: stereo, 32-bit slots, high-speed USB (8000 packets/s), synchronous endpoint 0x01 */
+/* Isochronous PCM streamer for any USB audio class DAC: stereo, 16/24/32-bit slots, full or high speed, optional feedback endpoint */
 #ifndef HOST_TEST
 #include <jni.h>
 #endif
@@ -10,6 +10,9 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <errno.h>
+#ifndef USBDEVFS_GET_SPEED
+#define USBDEVFS_GET_SPEED _IO('U', 31)
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,43 +25,51 @@ int fake_ioctl(int fd, unsigned long req, void *arg);
 #endif
 
 #define NURB 16
-#define NPKT 16
-#define MAXF 48
-#define FB 8
+#define MAXPK 16
 
-struct slot { struct usbdevfs_urb *urb; int real; int gen; int busy; };
+struct slot { struct usbdevfs_urb *urb; int real; int gen; int busy; int fb; };
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t th;
 static int running, stopping, paused, failed, fd_, rate_, gen;
 static volatile int under;
+static int ep_, pps_, sub_, fbep_, npkt, maxf, FB;
 static int32_t *ring; static int cap, head, count, inflight;
 static int64_t played;
-static long acc;
+static int64_t acc;            /* 16.16 fixed point frames carried between packets */
+static int64_t nominal, fbv;   /* frames per packet, 16.16 */
 static struct slot slots[NURB];
+static struct slot fbslot;
+
+static void put(uint8_t *o, int32_t v) {
+    if (sub_ == 4) { o[0] = v; o[1] = v >> 8; o[2] = v >> 16; o[3] = v >> 24; }
+    else if (sub_ == 3) { o[0] = v >> 8; o[1] = v >> 16; o[2] = v >> 24; }
+    else { o[0] = v >> 16; o[1] = v >> 24; }
+}
 
 static int submit(struct slot *s) {
     struct usbdevfs_urb *u = s->urb;
-    int frames = 0;
-    for (int k = 0; k < NPKT; k++) {
-        acc += rate_;
-        int f = acc / 8000; acc %= 8000;
+    int frames = 0, per[MAXPK];
+    for (int k = 0; k < npkt; k++) {
+        acc += fbv;
+        int f = (int)(acc >> 16); acc &= 0xFFFF;
+        if (f > maxf) f = maxf;
+        per[k] = f; frames += f;
         u->iso_frame_desc[k].length = f * FB;
         u->iso_frame_desc[k].actual_length = 0;
         u->iso_frame_desc[k].status = 0;
-        frames += f;
     }
-    int32_t *out = u->buffer;
+    uint8_t *out = u->buffer;
     pthread_mutex_lock(&mu);
     int take = paused ? 0 : (count < frames ? count : frames);
     for (int i = 0; i < take; i++) {
-        out[2 * i] = ring[2 * head]; out[2 * i + 1] = ring[2 * head + 1];
+        put(out + (size_t)i * FB, ring[2 * head]); put(out + (size_t)i * FB + sub_, ring[2 * head + 1]);
         head = (head + 1) % cap;
     }
     if (!paused && take < frames) under++;
     count -= take; inflight += take;
     s->real = take; s->gen = gen;
     pthread_mutex_unlock(&mu);
-    memset(out + 2 * take, 0, (size_t)(frames - take) * FB);
+    memset(out + (size_t)take * FB, 0, (size_t)(frames - take) * FB);
     u->buffer_length = frames * FB;
     u->status = 0; u->actual_length = 0; u->error_count = 0;
     if (IOCTL(fd_, USBDEVFS_SUBMITURB, u) < 0) return -1;
@@ -66,9 +77,33 @@ static int submit(struct slot *s) {
     return 0;
 }
 
+static int submit_fb(void) {
+    struct usbdevfs_urb *u = fbslot.urb;
+    for (int k = 0; k < 8; k++) { u->iso_frame_desc[k].length = 4; u->iso_frame_desc[k].actual_length = 0; u->iso_frame_desc[k].status = 0; }
+    u->buffer_length = 8 * 4; u->status = 0; u->actual_length = 0; u->error_count = 0;
+    if (IOCTL(fd_, USBDEVFS_SUBMITURB, u) < 0) return -1;
+    fbslot.busy = 1;
+    return 0;
+}
+
+/* Feedback is only trusted inside +-0.2% of the nominal rate, so a misread value can never wreck playback. */
+static void read_fb(struct usbdevfs_urb *u) {
+    uint8_t *b = u->buffer;
+    for (int k = 0; k < 8; k++) {
+        int n = u->iso_frame_desc[k].actual_length;
+        if (u->iso_frame_desc[k].status != 0 || (n != 3 && n != 4)) { b += 4; continue; }
+        int64_t v = n == 4 ? ((int64_t)b[0] | b[1] << 8 | b[2] << 16 | (int64_t)b[3] << 24) : (((int64_t)b[0] | b[1] << 8 | b[2] << 16) << 2);
+        if (pps_ == 1000 && n == 4) v = v; /* full speed UAC2 may also report 16.16 */
+        int64_t lo = nominal - nominal / 500, hi = nominal + nominal / 500;
+        if (v >= lo && v <= hi) fbv = (fbv * 15 + v) / 16;
+        b += 4;
+    }
+}
+
 static void *loop(void *x) {
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), -19);
     for (int i = 0; i < NURB; i++) if (submit(&slots[i]) < 0) { failed = errno ? errno : 1; break; }
+    if (fbep_ && !failed) submit_fb();
     int idle = 0;
     while (!stopping && !failed) {
         struct usbdevfs_urb *r = NULL;
@@ -80,33 +115,49 @@ static void *loop(void *x) {
         idle = 0;
         struct slot *s = r->usercontext;
         s->busy = 0;
+        if (s->fb) { read_fb(r); if (submit_fb() < 0) fbep_ = 0; continue; }
         pthread_mutex_lock(&mu);
         if (s->gen == gen) { inflight -= s->real; played += s->real; }
         pthread_mutex_unlock(&mu);
         if (submit(s) < 0) failed = errno ? errno : 1;
     }
     for (int i = 0; i < NURB; i++) if (slots[i].busy) IOCTL(fd_, USBDEVFS_DISCARDURB, slots[i].urb);
+    if (fbslot.busy) IOCTL(fd_, USBDEVFS_DISCARDURB, fbslot.urb);
     for (int t = 0; t < 100; t++) {
         int left = 0;
         struct usbdevfs_urb *r = NULL;
         while (IOCTL(fd_, USBDEVFS_REAPURBNDELAY, &r) == 0) ((struct slot *)r->usercontext)->busy = 0;
         for (int i = 0; i < NURB; i++) left += slots[i].busy;
+        left += fbslot.busy;
         if (!left) break;
         usleep(3000);
     }
     return x;
 }
 
-int us_start(int fd, int rate) {
-    if (running || rate <= 0 || rate > 384000) return -1;
-    fd_ = fd; rate_ = rate; stopping = failed = 0; paused = 1; acc = 0; under = 0;
-    cap = rate / 3; ring = malloc((size_t)cap * FB);
+int us_speed(int fd) { int v = IOCTL(fd, USBDEVFS_GET_SPEED, 0); return v < 0 ? 0 : v; }
+
+int us_start(int fd, int rate, int ep, int pps, int sub, int fbep) {
+    if (running || rate <= 0 || rate > 768000 || pps <= 0 || (sub != 2 && sub != 3 && sub != 4)) return -1;
+    fd_ = fd; rate_ = rate; ep_ = ep; pps_ = pps; sub_ = sub; FB = 2 * sub; fbep_ = fbep;
+    npkt = pps >= 8000 ? 16 : (pps >= 1000 ? 2 : 1);
+    maxf = (int)(((int64_t)rate * 1002 / 1000 + pps - 1) / pps) + 1;
+    nominal = ((int64_t)rate << 16) / pps; fbv = nominal;
+    stopping = failed = 0; paused = 1; acc = 0; under = 0;
+    cap = rate / 3; ring = malloc((size_t)cap * 8);
     head = count = inflight = 0; played = 0; gen++;
     for (int i = 0; i < NURB; i++) {
-        struct usbdevfs_urb *u = calloc(1, sizeof *u + NPKT * sizeof(struct usbdevfs_iso_packet_desc));
-        u->type = USBDEVFS_URB_TYPE_ISO; u->endpoint = 0x01; u->flags = USBDEVFS_URB_ISO_ASAP;
-        u->number_of_packets = NPKT; u->buffer = malloc(NPKT * MAXF * FB); u->usercontext = &slots[i];
-        slots[i].urb = u; slots[i].busy = 0;
+        struct usbdevfs_urb *u = calloc(1, sizeof *u + MAXPK * sizeof(struct usbdevfs_iso_packet_desc));
+        u->type = USBDEVFS_URB_TYPE_ISO; u->endpoint = ep; u->flags = USBDEVFS_URB_ISO_ASAP;
+        u->number_of_packets = npkt; u->buffer = malloc((size_t)npkt * maxf * FB); u->usercontext = &slots[i];
+        slots[i].urb = u; slots[i].busy = 0; slots[i].fb = 0;
+    }
+    fbslot.busy = 0; fbslot.fb = 1; fbslot.urb = NULL;
+    if (fbep) {
+        struct usbdevfs_urb *u = calloc(1, sizeof *u + 8 * sizeof(struct usbdevfs_iso_packet_desc));
+        u->type = USBDEVFS_URB_TYPE_ISO; u->endpoint = fbep; u->flags = USBDEVFS_URB_ISO_ASAP;
+        u->number_of_packets = 8; u->buffer = malloc(8 * 4); u->usercontext = &fbslot;
+        fbslot.urb = u;
     }
     if (pthread_create(&th, NULL, loop, NULL)) return -1;
     running = 1;
@@ -116,6 +167,7 @@ void us_stop(void) {
     if (!running) return;
     stopping = 1; pthread_join(th, NULL);
     for (int i = 0; i < NURB; i++) if (!slots[i].busy) { free(slots[i].urb->buffer); free(slots[i].urb); }
+    if (fbslot.urb && !fbslot.busy) { free(fbslot.urb->buffer); free(fbslot.urb); }
     free(ring); ring = NULL; running = 0;
 }
 int us_write(const int32_t *src, int frames) {
@@ -139,7 +191,8 @@ int us_free(void) { pthread_mutex_lock(&mu); int v = running ? cap - count : 0; 
 
 #ifndef HOST_TEST
 #define F(ret, name) JNIEXPORT ret JNICALL Java_com_myflac_player_Native_##name
-F(jint, start)(JNIEnv *e, jclass c, jint fd, jint rate) { return us_start(fd, rate); }
+F(jint, start)(JNIEnv *e, jclass c, jint fd, jint rate, jint ep, jint pps, jint sub, jint fbep) { return us_start(fd, rate, ep, pps, sub, fbep); }
+F(jint, speed)(JNIEnv *e, jclass c, jint fd) { return us_speed(fd); }
 F(void, stop)(JNIEnv *e, jclass c) { us_stop(); }
 F(jint, write)(JNIEnv *e, jclass c, jintArray a, jint offset, jint frames) {
     jint *p = (*e)->GetIntArrayElements(e, a, NULL);

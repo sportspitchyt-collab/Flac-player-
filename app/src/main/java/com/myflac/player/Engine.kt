@@ -36,6 +36,9 @@ object Engine {
     var queue by mutableStateOf(listOf<Track>())
     var current by mutableStateOf<Track?>(null)
     var lyrics by mutableStateOf<String?>(null)
+    var lyricsFrom by mutableStateOf("")
+    var lyricsOffset by mutableStateOf(0)
+    var lyricsSize by mutableStateOf(1f)
     var playing by mutableStateOf(false)
     var shuffle by mutableStateOf(false)
     var repeatMode by mutableStateOf(Player.REPEAT_MODE_OFF)
@@ -76,6 +79,7 @@ object Engine {
         directVolume = p.getFloat("dvol", 0.15f)
         themeMode = p.getInt("theme", 0)
         rgMode = p.getInt("rg", 0)
+        lyricsSize = p.getFloat("lrcSize", 1f)
         autoDac = p.getBoolean("autoDac", true)
         Usb.volume = directVolume
         Sound.init(app)
@@ -108,17 +112,17 @@ object Engine {
                     UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                         h.post { refreshOutputs() }
                         val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
-                        if (d != null && d.vendorId == 0x3302 && d.productId == 0x33a7) {
+                        if (d != null && (Usb.isCurrent(d) || (directInfo != null && Usb.isAudio(d)))) {
                             if (player.isPlaying) player.pause()
                             Usb.close(); directInfo = null
-                            notice = "Spark disconnected. Playback paused."
+                            notice = "${d.productName ?: "DAC"} disconnected. Playback paused."
                             if (player.mediaItemCount > 0) reapply(false)
                         }
                     }
                     UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                         val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
                         usbPresent = Usb.present(app)
-                        if (d != null && d.vendorId == 0x3302 && d.productId == 0x33a7) onSparkAttached()
+                        if (d != null && Usb.isAudio(d)) onDacAttached(d)
                     }
                     "com.myflac.player.USB" -> if ((directWanted || autoDac) && Usb.ready(app)) { notice = "USB access granted."; useDac() }
                 }
@@ -137,11 +141,13 @@ object Engine {
     fun refreshOutputs() { usbPresent = Usb.present(app); outNow = outputDevice() }
 
     /** Plugging in the Spark: ask for access if needed, then switch to Direct USB when automatic mode is on. */
-    fun onSparkAttached() {
+    fun onDacAttached(d: android.hardware.usb.UsbDevice) {
+        val n = d.productName ?: "USB DAC"
+        if (autoDac) Usb.choose(app, d)
         refreshOutputs()
-        if (!autoDac && !directWanted) { notice = "Spark connected."; return }
-        if (!Usb.ready(app)) { Usb.ask(app); notice = "Spark connected. Allow USB access to use it directly."; return }
-        notice = "Spark connected."
+        if (!autoDac && !directWanted) { notice = "$n connected."; return }
+        if (!Usb.ready(app)) { Usb.ask(app, d); notice = "$n connected. Allow USB access to use it directly."; return }
+        notice = "$n connected."
         useDac()
     }
 
@@ -153,7 +159,11 @@ object Engine {
         refreshOutputs()
     }
 
-    fun onIntent(i: Intent?) { if (i?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) onSparkAttached() }
+    fun onIntent(i: Intent?) {
+        if (i?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
+        val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
+        if (d != null && Usb.isAudio(d)) onDacAttached(d)
+    }
 
     fun changeAutoDac(v: Boolean) { autoDac = v; prefs().edit().putBoolean("autoDac", v).apply() }
 
@@ -223,12 +233,49 @@ object Engine {
         updateRg()
         if (t == null) return
         Library.played(t)
+        lyricsOffset = try { JSONObject(prefs().getString("lrcoff", "{}")!!).optInt(t.id, 0) } catch (_: Exception) { 0 }
+        loadLyrics(t, true)
+    }
+
+    /** Finds lyrics for a song: the one you chose, a .lrc next to it, or the tag inside the file. */
+    private fun loadLyrics(t: Track, route: Boolean) {
         thread {
             var l: String? = if (t.ext == "flac") readFlac(app, t.uri, false).tags.let { it["LYRICS"] ?: it["UNSYNCEDLYRICS"] } else null
+            var from = if (l != null) "Inside the file" else ""
             val manual = try { JSONObject(prefs().getString("lrcmap", "{}")!!).optString(t.id, "") } catch (_: Exception) { "" }
             val src = manual.ifEmpty { t.lrc ?: "" }
-            if (src.isNotEmpty()) try { l = app.contentResolver.openInputStream(Uri.parse(src))!!.use { String(it.readBytes()) } } catch (_: Exception) {}
-            h.post { if (current == t) { lyrics = l; route(t) } }
+            if (src.isNotEmpty()) try { l = app.contentResolver.openInputStream(Uri.parse(src))!!.use { String(it.readBytes()) }; from = if (manual.isNotEmpty()) "Chosen by you" else "File next to the song" } catch (_: Exception) {}
+            h.post { if (current == t) { lyrics = l; lyricsFrom = if (l == null) "" else from; if (route) route(t) } }
+        }
+    }
+
+    fun setLyricsOffset(t: Track, ms: Int) {
+        lyricsOffset = ms.coerceIn(-30000, 30000)
+        val m = try { JSONObject(prefs().getString("lrcoff", "{}")!!) } catch (_: Exception) { JSONObject() }
+        if (lyricsOffset == 0) m.remove(t.id) else m.put(t.id, lyricsOffset)
+        prefs().edit().putString("lrcoff", m.toString()).apply()
+    }
+
+    fun setLyricsSize(v: Float) { lyricsSize = v.coerceIn(0.8f, 1.6f); prefs().edit().putFloat("lrcSize", lyricsSize).apply() }
+
+    /** Forget the lyrics you chose for this song and go back to the automatic ones. */
+    fun resetLyrics(t: Track) {
+        val m = try { JSONObject(prefs().getString("lrcmap", "{}")!!) } catch (_: Exception) { JSONObject() }
+        m.remove(t.id); prefs().edit().putString("lrcmap", m.toString()).apply()
+        setLyricsOffset(t, 0)
+        loadLyrics(t, false)
+    }
+
+    fun setPastedLyrics(t: Track, text: String) {
+        thread {
+            try {
+                val dir = java.io.File(app.filesDir, "lyrics"); dir.mkdirs()
+                val f = java.io.File(dir, "l" + t.id.hashCode().toUInt().toString(16) + ".txt")
+                f.writeText(text)
+                val m = try { JSONObject(prefs().getString("lrcmap", "{}")!!) } catch (_: Exception) { JSONObject() }
+                prefs().edit().putString("lrcmap", m.put(t.id, Uri.fromFile(f).toString()).toString()).apply()
+                h.post { if (current == t) { lyrics = text; lyricsFrom = "Pasted by you" } }
+            } catch (_: Exception) { notify("Could not save the lyrics.") }
         }
     }
 
@@ -236,7 +283,7 @@ object Engine {
         try { app.contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
         val m = try { JSONObject(prefs().getString("lrcmap", "{}")!!) } catch (_: Exception) { JSONObject() }
         prefs().edit().putString("lrcmap", m.put(t.id, u.toString()).toString()).apply()
-        thread { try { val s = app.contentResolver.openInputStream(u)!!.use { String(it.readBytes()) }; h.post { if (current == t) lyrics = s } } catch (_: Exception) {} }
+        thread { try { val s = app.contentResolver.openInputStream(u)!!.use { String(it.readBytes()) }; h.post { if (current == t) { lyrics = s; lyricsFrom = "Chosen by you" } } } catch (_: Exception) {} }
     }
 
     private fun clearBitPerfect() {
@@ -304,7 +351,7 @@ object Engine {
     fun setDirect(on: Boolean) {
         notice = ""
         if (on) {
-            if (!Usb.present(app)) { notice = "Plug in the Audiocular Spark first."; return }
+            if (!Usb.present(app)) { notice = "Plug in a USB DAC first."; return }
             if (!Usb.ready(app)) { Usb.ask(app); notice = "Allow USB access, then switch Direct USB on again."; return }
         }
         directWanted = on
@@ -346,7 +393,15 @@ object Engine {
 
     fun setRg(m: Int) { rgMode = m; prefs().edit().putInt("rg", m).apply(); updateRg() }
 
-    fun processing() = Sound.dspActive || Bass.running() || rgNowState != 0.0
+    var speed by mutableStateOf(1f)
+
+    /** Tempo change with pitch kept. Direct USB does it in our own path, Android output through ExoPlayer. */
+    fun setSpeed(s: Float) {
+        speed = s.coerceIn(0.5f, 2f)
+        if (::player.isInitialized) player.playbackParameters = PlaybackParameters(speed, 1f)
+    }
+
+    fun processing() = Sound.dspActive || Bass.running() || rgNowState != 0.0 || (directInfo != null && (DirectSink.stretching || Usb.softGain() != 1.0 || Usb.reduced))
 
     fun setTheme(m: Int) { themeMode = m; prefs().edit().putInt("theme", m).apply() }
     fun releaseAll() { player.stop(); clearBitPerfect() }

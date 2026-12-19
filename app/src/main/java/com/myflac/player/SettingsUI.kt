@@ -75,7 +75,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
     when (page) {
         "settings" -> Page("Settings", back) {
             item { Row2(Icons.Rounded.Speaker, "Audio Output", Engine.badge().first, { go("audio") }) }
-            item { Row2(Icons.Rounded.Usb, "DAC Management", if (Engine.usbPresent) "Audiocular Spark detected" else "No DAC detected", { go("dac") }) }
+            item { Row2(Icons.Rounded.Usb, "DAC Management", if (Engine.usbPresent) (Usb.find(c)?.productName ?: "USB DAC") + " detected" else "No DAC detected", { go("dac") }) }
             item { Row2(Icons.Rounded.Folder, "Music Folders", "${Library.folders.size} folders, ${Library.tracks.size} songs", { go("folders") }) }
             item { Row2(Icons.Rounded.Refresh, "Library Scanning", if (Library.scanning) "Scanning..." else "Last scan: ${Library.lastScan}", { go("scan") }) }
             item { Row2(Icons.Rounded.PlayCircle, "Playback Settings", "Sleep timer, gapless, audio focus", { go("playback") }) }
@@ -91,30 +91,16 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Note("Status: " + Engine.badge().first, if (Engine.badge().second == 1) Color(0xFFFBBF24) else Pal.dim) }
             item { Label("Output") }
             item {
-                Row2(Icons.Rounded.Usb, "Direct USB (Audiocular Spark)", when {
+                Row2(Icons.Rounded.Usb, "Direct USB (your USB DAC)", when {
                     Engine.directInfo != null -> Engine.directInfo!!
-                    Engine.directWanted && !Usb.present(c) -> "On, waiting for the Spark to be plugged in"
+                    Engine.directWanted && !Usb.present(c) -> "On, waiting for a USB DAC to be plugged in"
                     Engine.directWanted -> "On. Starts with the next song"
                     else -> "Off. Using Android audio" }, null) { Switch(Engine.directWanted, { Engine.setDirect(it) }) }
             }
             if (Engine.notice.isNotEmpty()) item { Note(Engine.notice, Accent) }
-            item { Note("Direct mode sends music to the Spark with our own driver and skips Android's mixer. Volume then controls the Spark itself. Android's own bit-perfect path is used only when Direct USB is off, and only for 16-bit files.") }
+            item { Note("Direct mode sends music to the DAC with our own driver and skips Android's mixer. Volume then controls the DAC itself, or a digital level if the DAC has no volume control. Android's own bit-perfect path is used only when Direct USB is off, and only for 16-bit files.") }
         }
-        "dac" -> Page("DAC Management", back) {
-            val d = if (Engine.usbPresent) Usb.find(c) else null
-            item { Row2(Icons.Rounded.Usb, if (d != null) (d.productName ?: "USB audio device") else "No DAC detected", if (d != null) "%04x:%04x".format(d.vendorId, d.productId) else "Plug the DAC in") }
-            if (d != null) {
-                item { Row2(Icons.Rounded.Key, "USB permission", if (Usb.ready(c)) "Granted" else "Not granted. Tap to ask", { Usb.ask(c) }) }
-                item { Row2(Icons.Rounded.Speed, "Rates reported by Android", (c.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET || it.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE }?.sampleRates?.sorted()?.joinToString(", ") { "${it / 1000.0}" } ?: "none") + " kHz") }
-                item { Row2(Icons.Rounded.Refresh, "Reconnect DAC", "Restart the USB connection", { Usb.close(); Engine.reapply(null); Engine.notice = "DAC connection restarted." }) }
-            }
-            item { Row2(Icons.Rounded.Usb, "Switch to the DAC automatically", "When the Spark is plugged in, ask for access and turn Direct USB on by itself", null) { Switch(Engine.autoDac, { Engine.changeAutoDac(it) }) } }
-            item { Row2(Icons.Rounded.CheckCircle, "Direct driver status", Engine.directInfo ?: "Not streaming") }
-            item { Label("DAC volume (Direct USB)") }
-            item { Slide("Volume", Engine.directVolume, 0f..1f, Usb.dbText(Engine.directVolume)) { Engine.changeDirectVolume(it) } }
-            item { Note("Device selection: the direct driver is written for the Audiocular Spark only. Other USB DACs play through Android's normal output. Unplugging pauses playback; plugging back in restores Direct USB once access is allowed.") }
-            if (Engine.notice.isNotEmpty()) item { Note(Engine.notice, Accent) }
-        }
+        "dac" -> DacPage(back)
         "folders" -> FoldersPage(back)
         "scan" -> Page("Library Scanning", back) {
             item { Row2(Icons.Rounded.Refresh, "Rescan all folders", if (Library.scanning) Library.progress.replace("\n", ": ") else "Only changed files are re-read", { Library.scan(null) }) }
@@ -128,7 +114,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(0, 15, 30, 45, 60).forEach { m -> FilterChip(Engine.timer == m, { Engine.sleepIn(m) }, { Text(if (m == 0) "Off" else "$m min") }) } } }
             item { Row2(Icons.Rounded.SkipNext, "Gapless playback", "On. Songs in the same format join without a gap. A change of sample rate adds a short gap while the DAC switches.") }
             item { Row2(Icons.Rounded.Bluetooth, "Current output", Engine.outNow) }
-            item { Note("Bluetooth, wired and phone speaker play through Android's normal output, and the equalizer works there. Bluetooth compresses the audio, so it is never lossless or bit-perfect. Direct USB is used only when the Spark is connected and allowed.") }
+            item { Note("Bluetooth, wired and phone speaker play through Android's normal output, and the equalizer works there. Bluetooth compresses the audio, so it is never lossless or bit-perfect. Direct USB is used only when a USB DAC is connected and allowed.") }
             item { Row2(Icons.Rounded.Headphones, "Audio focus", "Handled automatically. Calls and other apps pause the music, and unplugging pauses it.") }
             item { Row2(Icons.Rounded.Notifications, "Notification and lock screen", "Media controls and headset buttons work while playing.") }
         }
@@ -353,4 +339,36 @@ private fun SubfolderDialog(f: MusicFolder, close: () -> Unit) {
         },
         confirmButton = { TextButton({ Library.setExcluded(f.uri, off); close() }) { Text("Save and rescan") } },
         dismissButton = { TextButton(close) { Text("Cancel") } })
+}
+
+@Composable
+private fun DacPage(back: () -> Unit) {
+    val c = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val devs = remember(Engine.usbPresent, tick) { Usb.list(c) }
+    val sel = remember(Engine.usbPresent, tick) { Usb.find(c) }
+    var info by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(sel?.deviceName, tick, Usb.ready(c)) {
+        info = if (sel == null) emptyList() else withContext(Dispatchers.IO) { Usb.describe(c, sel) }
+    }
+    Page("DAC Management", back) {
+        if (devs.isEmpty()) item { Row2(Icons.Rounded.Usb, "No DAC detected", "Plug in a USB DAC or dongle") }
+        items(devs.size) { i ->
+            val d = devs[i]
+            Row2(Icons.Rounded.Usb, d.productName ?: "USB audio device", "%04x:%04x".format(d.vendorId, d.productId) + if (sel != null && Usb.key(sel) == Usb.key(d)) "  ·  in use" else "  ·  tap to use", { Usb.choose(c, d); Usb.close(); Engine.refreshOutputs(); Engine.reapply(null); tick++ }) {
+                RadioButton(sel != null && Usb.key(sel) == Usb.key(d), { Usb.choose(c, d); Usb.close(); Engine.refreshOutputs(); Engine.reapply(null); tick++ })
+            }
+        }
+        if (sel != null) {
+            item { Row2(Icons.Rounded.Key, "USB permission", if (Usb.ready(c)) "Granted" else "Not granted. Tap to ask", { Usb.ask(c); tick++ }) }
+            info.forEach { line -> item { Row2(Icons.Rounded.Info, line) } }
+            item { Row2(Icons.Rounded.Refresh, "Reconnect DAC", "Restart the USB connection", { Usb.close(); Engine.reapply(null); Engine.notice = "DAC connection restarted." }) }
+        }
+        item { Row2(Icons.Rounded.Usb, "Switch to the DAC automatically", "When a DAC is plugged in, pick it, ask for access and turn Direct USB on by itself", null) { Switch(Engine.autoDac, { Engine.changeAutoDac(it) }) } }
+        item { Row2(Icons.Rounded.CheckCircle, "Direct driver status", Engine.directInfo ?: "Not streaming") }
+        item { Label("DAC volume (Direct USB)") }
+        item { Slide("Volume", Engine.directVolume, 0f..1f, Usb.dbText(Engine.directVolume)) { Engine.changeDirectVolume(it) } }
+        item { Note("Works with USB Audio Class 1 and 2 DACs and dongles, in stereo, at the rates and bit depths each one reports. If a DAC cannot play a song's sample rate, that song plays through Android's output instead. DACs with no hardware volume get a digital level, which is processing and not bit-perfect. Asynchronous DACs use their feedback endpoint to stay in time. Only the Audiocular Spark has been tested on a real phone; other DACs are untested, so tell me if one misbehaves.") }
+        if (Engine.notice.isNotEmpty()) item { Note(Engine.notice, Accent) }
+    }
 }
