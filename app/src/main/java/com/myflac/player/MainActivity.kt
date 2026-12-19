@@ -71,7 +71,8 @@ class MainActivity : ComponentActivity() {
         controller = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
         setContent {
             Pal.dark = when (Engine.themeMode) { 0 -> true; 1 -> false; else -> isSystemInDarkTheme() }
-            MaterialTheme(if (Pal.dark) darkColorScheme(primary = Accent, background = Color.Black, surface = Color.Black) else lightColorScheme(primary = Accent, background = Pal.bg, surface = Pal.bg)) { App() }
+            MaterialTheme(if (Pal.dark) darkColorScheme(primary = Accent, background = Pal.bg, surface = Pal.bg) else lightColorScheme(primary = Accent, background = Pal.bg, surface = Pal.bg),
+                shapes = Shapes(small = RoundedCornerShape(14.dp), medium = RoundedCornerShape(20.dp), large = RoundedCornerShape(28.dp))) { App() }
         }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); Engine.onIntent(intent) }
@@ -107,7 +108,9 @@ fun App() {
         }
     }
     val tabs = listOf("Home" to Icons.Rounded.Home, "Library" to Icons.Rounded.LibraryMusic, "Playlists" to Icons.Rounded.QueueMusic, "Now Playing" to Icons.Rounded.PlayCircle)
-    Box(Modifier.fillMaxSize().background(Pal.bg)) {
+    Box(Modifier.fillMaxSize().background(Pal.bg).drawBehind {
+        drawRect(Brush.verticalGradient(listOf(Accent.copy(alpha = if (Pal.dark) .24f else .12f), Color.Transparent), endY = size.height * .42f))
+    }) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).statusBarsPadding()) {
                 val d = detail
@@ -124,13 +127,15 @@ fun App() {
                 }
             }
             AnimatedVisibility(Engine.current != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) { MiniPlayer { open = true } }
-            NavigationBar(containerColor = Pal.nav) {
+            Box(Modifier.navigationBarsPadding().padding(14.dp, 4.dp, 14.dp, 10.dp).shadow(14.dp, RoundedCornerShape(30.dp)).clip(RoundedCornerShape(30.dp)).background(Pal.nav)) {
+            NavigationBar(containerColor = Color.Transparent, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0), modifier = Modifier.height(66.dp)) {
                 tabs.forEachIndexed { i, (name, icon) ->
                     NavigationBarItem(i == 3 && open || (i < 3 && tab == i && !open), {
                         if (i == 3) { if (Engine.current != null) open = true else Toast_(c, "Play a song first") } else { tab = i; detail = null; open = false }
                     }, { Icon(icon, name) }, label = { Text(name, maxLines = 1, fontSize = 11.sp) },
                         colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = Accent.copy(alpha = .15f), unselectedIconColor = Pal.dim, unselectedTextColor = Pal.dim))
                 }
+            }
             }
         }
         AnimatedVisibility(open && Engine.current != null, enter = slideInVertically(spring(dampingRatio = .85f, stiffness = 320f)) { it }, exit = slideOutVertically(tween(300)) { it }) {

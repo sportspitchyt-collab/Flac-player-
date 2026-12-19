@@ -1,0 +1,7 @@
+-keep class com.myflac.player.Native { *; }
+-keepclasseswithmembernames class * { native <methods>; }
+-dontwarn javax.annotation.**
+-dontwarn org.checkerframework.**
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn org.jspecify.annotations.**
+-dontwarn kotlinx.coroutines.debug.**

@@ -42,13 +42,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
-val Accent = Color(0xFF8B5CF6)
+val Accent = Color(0xFF9B6BFF)
+val Accent2 = Color(0xFFF472B6)
 
 object Pal {
     var dark by mutableStateOf(true)
-    val bg get() = if (dark) Color.Black else Color(0xFFF6F6F9)
-    val card get() = if (dark) Color(0xFF1C1C20) else Color.White
-    val nav get() = if (dark) Color(0xFF0E0E10) else Color.White
+    val bg get() = if (dark) Color(0xFF0A0A12) else Color(0xFFF3F1FA)
+    val card get() = if (dark) Color(0xFF171722) else Color.White
+    val nav get() = if (dark) Color(0xFF161622) else Color.White
     val fg get() = if (dark) Color.White else Color(0xFF111114)
     val dim get() = if (dark) Color.White.copy(alpha = .6f) else Color.Black.copy(alpha = .55f)
 }
@@ -82,17 +83,39 @@ fun Cover(uri: Uri?, modifier: Modifier, px: Int = 256, corner: Dp = 10.dp) {
         }?.also { covers.put(key, it) }
         if (value == null && uri != null) noArt.add(key)
     }
-    Box(modifier.clip(RoundedCornerShape(corner)).background(Brush.linearGradient(listOf(Color(0xFF22D3EE), Color(0xFF6366F1), Color(0xFFEC4899)))), Alignment.Center) {
+    Box(modifier.clip(RoundedCornerShape(corner)).background(Brush.linearGradient(listOf(Color(0xFF1E1B4B), Color(0xFF7C3AED), Color(0xFFEC4899)))), Alignment.Center) {
         val i = img
         if (i != null) Image(i, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Icon(Icons.Rounded.MusicNote, null, Modifier.fillMaxSize(.45f), tint = Color.White)
     }
 }
 
+/** Three little bars that dance while the song plays and rest when it is paused. */
+@Composable
+fun EqBars(active: Boolean, color: Color = Accent) {
+    val t = rememberInfiniteTransition(label = "eq")
+    val a by t.animateFloat(.25f, 1f, infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse), label = "a")
+    val b by t.animateFloat(.3f, 1f, infiniteRepeatable(tween(410, easing = LinearEasing), RepeatMode.Reverse), label = "b")
+    val c by t.animateFloat(.2f, 1f, infiniteRepeatable(tween(640, easing = LinearEasing), RepeatMode.Reverse), label = "c")
+    val rest by animateFloatAsState(if (active) 1f else 0f, tween(300), label = "rest")
+    Row(Modifier.size(22.dp).padding(end = 2.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
+        listOf(a, b, c).forEach { h -> Box(Modifier.width(4.dp).fillMaxHeight(.25f + (h - .25f) * rest).clip(RoundedCornerShape(2.dp)).background(color)) }
+    }
+}
+
+@Composable
+fun HeroButton(text: String, icon: ImageVector, modifier: Modifier, filled: Boolean, onClick: () -> Unit) {
+    val bg = if (filled) Brush.horizontalGradient(listOf(Accent, Accent2)) else Brush.horizontalGradient(listOf(Pal.card, Pal.card))
+    Row(modifier.height(52.dp).clip(RoundedCornerShape(26.dp)).background(bg).bounce(onClick), Arrangement.Center, Alignment.CenterVertically) {
+        Icon(icon, null, tint = if (filled) Color.White else Accent)
+        Text("  $text", color = if (filled) Color.White else Pal.fg, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 @Composable
 fun Title(text: String, actions: @Composable RowScope.() -> Unit = {}) =
     Row(Modifier.fillMaxWidth().padding(20.dp, 24.dp, 12.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, Modifier.weight(1f), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Pal.fg)
+        Text(text, Modifier.weight(1f), fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.8).sp, color = Pal.fg)
         actions()
     }
 
@@ -118,17 +141,17 @@ fun AddToPlaylistDialog(t: Track, close: () -> Unit) {
 }
 
 @Composable
-fun TrackRow(t: Track, onClick: () -> Unit, onRemove: (() -> Unit)? = null) {
+fun TrackRow(t: Track, onClick: () -> Unit, onRemove: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     val on = Engine.current?.id == t.id
     var menu by remember { mutableStateOf(false) }
     var add by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().bounce(onClick).padding(20.dp, 6.dp, 4.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Cover(t.uri, Modifier.size(52.dp), 128, 8.dp)
+    Row(modifier.fillMaxWidth().bounce(onClick).padding(20.dp, 6.dp, 4.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Cover(t.uri, Modifier.size(52.dp), 128, 10.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (on) Accent else Pal.fg, fontSize = 16.sp)
             Text(t.artist + "  ·  " + t.ext.uppercase() + if (t.rate > 0) " " + (if (t.bits > 0) "${t.bits}/" else "") + t.rate / 1000.0 else "", maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.dim, fontSize = 12.sp)
         }
-        if (on) Icon(Icons.Rounded.GraphicEq, null, tint = Accent)
+        if (on) EqBars(Engine.playing)
         Box {
             IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "More", tint = Pal.dim) }
             DropdownMenu(menu, { menu = false }) {
@@ -216,6 +239,12 @@ fun Home(open: (Detail) -> Unit, settings: () -> Unit, addMusic: () -> Unit) {
                 if (!Library.scanning) Button(addMusic, Modifier.padding(top = 12.dp)) { Text("Add music folder") }
             }
         } else {
+            item {
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HeroButton("Play all", Icons.Rounded.PlayArrow, Modifier.weight(1f), true) { Engine.play(t, 0) }
+                    HeroButton("Shuffle", Icons.Rounded.Shuffle, Modifier.weight(1f), false) { Engine.play(t, t.indices.random(), true) }
+                }
+            }
             if (recent.isNotEmpty()) { item { Heading("Recently played") }; item { LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) { items(recent) { x -> TrackCard(x) { Engine.play(recent, recent.indexOf(x)) } } } } }
             item { Heading("Recently added") }
             item { LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) { items(added) { x -> TrackCard(x) { Engine.play(added, added.indexOf(x)) } } } }
@@ -268,7 +297,7 @@ fun LibraryScreen(open: (Detail) -> Unit) {
         }
         if (show != null) {
             if (show.isEmpty()) Text(if (all.isEmpty()) "Add a music folder in Settings." else "Nothing here.", Modifier.padding(20.dp), color = Pal.dim)
-            LazyColumn { items(show.size) { i -> TrackRow(show[i], { Engine.play(show, i) }) } }
+            LazyColumn { items(show.size) { i -> TrackRow(show[i], { Engine.play(show, i) }, modifier = Modifier.animateItem()) } }
         } else if (sec == 1) {
             val albums = remember(all) { all.groupBy { it.album }.toList().sortedBy { it.first.lowercase() } }
             LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 20.dp),

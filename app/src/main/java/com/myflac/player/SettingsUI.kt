@@ -82,7 +82,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Row2(Icons.Rounded.Tune, "Equalizer and Sound", Sound.profileNames[Sound.profile] + if (Sound.dspActive) " (DSP on)" else "", { go("sound") }) }
             item { Row2(Icons.Rounded.GraphicEq, "Bass Enhancer", if (Bass.on) Bass.modeNames[Bass.mode] + " " + Bass.intensity + "%" else "Off", { go("bass") }) }
             item { Row2(Icons.Rounded.Palette, "Appearance", listOf("Dark", "Light", "Follow system")[Engine.themeMode], { go("appearance") }) }
-            item { Row2(Icons.Rounded.Info, "About", "FLAC Music Player 8.0", { go("about") }) }
+            item { Row2(Icons.Rounded.Info, "About", "FLAC Music Player 9.0", { go("about") }) }
         }
         "audio" -> Page("Audio Output", back) {
             item { Label("Mode") }
@@ -132,7 +132,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
                         Icon(Icons.Rounded.GraphicEq, null, Modifier.size(64.dp), tint = Color.White)
                     }
                     Text("FLAC Music Player", Modifier.padding(top = 18.dp), color = Pal.fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Version 8.0", color = Accent, modifier = Modifier.padding(top = 4.dp))
+                    Text("Version 9.0", color = Accent, modifier = Modifier.padding(top = 4.dp))
                     Text("Premium Local Music & Hi-Res Audio Player", Modifier.padding(top = 14.dp), color = Pal.dim, textAlign = TextAlign.Center)
                     Text("Developer / Builder", Modifier.padding(top = 28.dp), color = Pal.dim, fontSize = 12.sp)
                     Text("Muzaffar Shaik", color = Pal.fg, fontSize = 18.sp)
