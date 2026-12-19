@@ -2,6 +2,7 @@
 package com.myflac.player
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
@@ -191,6 +192,7 @@ private fun FoldersPage(back: () -> Unit) {
                 item { Row2(Icons.Rounded.CreateNewFolder, "Add whole phone storage", root.path, { Library.addPath(root.path) }) }
                 items(extra) { v -> Row2(Icons.Rounded.CreateNewFolder, "Add SD card or USB storage", v.path, { Library.addPath(v.path) }) }
                 item { Label("Browse") }
+                val added = Library.folders.any { it.uri == Uri.fromFile(here).toString() }
                 item { Row2(Icons.Rounded.Folder, here.path, "$audio audio files directly in this folder" + if (added) ". Already in your library." else "", null) }
                 if (!added) item { Row2(Icons.Rounded.CreateNewFolder, "Add this folder with all its subfolders", "", { Library.addPath(here.path) }) }
                 if (here.path != root.path && here.parentFile != null) item { Row2(Icons.Rounded.KeyboardArrowUp, "Up one folder", here.parentFile!!.path, { cur = here.parentFile!!.path }) }
