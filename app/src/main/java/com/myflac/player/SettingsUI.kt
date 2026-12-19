@@ -366,6 +366,7 @@ private fun DacPage(back: () -> Unit) {
         }
         item { Row2(Icons.Rounded.Usb, "Switch to the DAC automatically", "When a DAC is plugged in, pick it, ask for access and turn Direct USB on by itself", null) { Switch(Engine.autoDac, { Engine.changeAutoDac(it) }) } }
         item { Row2(Icons.Rounded.CheckCircle, "Direct driver status", Engine.directInfo ?: "Not streaming") }
+        if (Usb.log.isNotEmpty()) item { Note("Details of the last attempt:\n" + Usb.log) }
         item { Label(if (Usb.isOpen && !Usb.hwVolume) "DAC volume (digital, this DAC has no hardware control)" else "DAC volume (hardware)") }
         item { Slide("Volume", Engine.directVolume, 0f..1f, Usb.dbText(Engine.directVolume)) { Engine.changeDirectVolume(it) } }
         item { Label("App volume (digital gain)") }

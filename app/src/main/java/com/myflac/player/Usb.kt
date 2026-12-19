@@ -8,6 +8,9 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -23,7 +26,7 @@ class Alt(
 class Caps(val uac2: Boolean, val ac: Int, val clock: Int, val fu: Int, val volMaster: Boolean, val volPerCh: Boolean, val alts: List<Alt>) {
     var clockRanges: List<IntArray> = emptyList()
     fun rateOk(a: Alt, hz: Int): Boolean =
-        if (uac2) clockRanges.any { hz >= it[0] && hz <= it[1] && (it[2] == 0 || (hz - it[0]) % it[2] == 0) }
+        if (uac2) clockRanges.isEmpty() || clockRanges.any { hz >= it[0] && hz <= it[1] && (it[2] == 0 || (hz - it[0]) % it[2] == 0) }
         else if (a.continuous) a.rates.size >= 2 && hz >= a.rates[0] && hz <= a.rates[1] else hz in a.rates
     fun allRates(): List<Int> {
         val std = listOf(8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000)
@@ -46,6 +49,9 @@ object Usb {
     var bitsUsed = 0; private set
     @Volatile var reduced = false; private set
     var syncText = ""; private set
+    /** Short trace of the last attempts to open the DAC, shown in DAC Management. */
+    var log by mutableStateOf("")
+    private fun note(s: String) { log = (log + "\n" + s).trim().takeLast(1200) }
     var name = "USB DAC"; private set
     @Volatile var volume = 0.15f
     val isOpen get() = con != null
@@ -180,10 +186,18 @@ object Usb {
     private fun readClockRanges(cn: UsbDeviceConnection, c: Caps) {
         if (!c.uac2 || c.clock == 0) return
         val idx = (c.clock shl 8) or c.ac
-        val h = ctrlIn(cn, 2, 0x0100, idx, 2) ?: return
-        val n = u16(h, 0)
-        if (n <= 0 || n > 64) return
-        val b = ctrlIn(cn, 2, 0x0100, idx, 2 + 12 * n) ?: return
+        // Ask for a generous length first; the DAC answers with what it has. Fall back to the two-step way.
+        val big = ByteArray(2 + 12 * 20)
+        var got = cn.controlTransfer(0xA1, 2, 0x0100, idx, big, big.size, 500)
+        var b: ByteArray? = if (got >= 2) big else null
+        if (b == null) {
+            val h = ctrlIn(cn, 2, 0x0100, idx, 2)
+            val n0 = if (h != null) u16(h, 0) else 0
+            if (n0 in 1..64) { b = ctrlIn(cn, 2, 0x0100, idx, 2 + 12 * n0); got = 2 + 12 * n0 }
+        }
+        if (b == null) { note("Could not read the DAC's sample-rate list, so any rate will be tried."); return }
+        val n = u16(b, 0)
+        if (n <= 0 || n > 20 || got < 2 + 12 * n) { note("Odd sample-rate list from the DAC, so any rate will be tried."); return }
         c.clockRanges = (0 until n).map { intArrayOf(u32(b, 2 + 12 * it), u32(b, 6 + 12 * it), u32(b, 10 + 12 * it)) }
     }
 
@@ -216,13 +230,19 @@ object Usb {
     }
 
     /** Returns null on success, otherwise a message. Safe to call again with a new rate. */
-    @Synchronized
     fun open(c: Context, hz: Int, needBits: Int): String? {
+        val r = openCore(c, hz, needBits)
+        if (r != null) note("Failed: $r")
+        return r
+    }
+
+    @Synchronized
+    private fun openCore(c: Context, hz: Int, needBits: Int): String? {
         app = c.applicationContext
         val um = c.getSystemService(UsbManager::class.java)
         val dev = find(c) ?: return "No USB DAC found"
         if (!um.hasPermission(dev)) return "No USB permission"
-        if (con != null && rate == hz && Native.error() == 0 && bitsNeed == needBits) return null
+        if (con != null && rate == hz && Native.error() == 0) return null
         if (con != null && curDev != null && key(curDev!!) != key(dev)) close()
         if (con == null) {
             val cn = um.openDevice(dev) ?: return "Could not open ${dev.productName ?: "the DAC"}"
@@ -251,7 +271,9 @@ object Usb {
             con!!.setInterface(idle)
         }
         val cn = con!!; val k = caps!!
-        val speed = Native.speed(cn.fileDescriptor)
+        var speed = Native.speed(cn.fileDescriptor)
+        if (speed <= 0) speed = if (k.uac2) 3 else 2
+        note("USB speed code $speed, ${if (k.uac2) "UAC2" else "UAC1"}, clock ${k.clock}, volume unit ${k.fu}, ${k.alts.size} formats")
         fun pps(a: Alt) = if (speed >= 3) 8000 shr (a.interval - 1).coerceIn(0, 7) else 1000 shr (a.interval - 1).coerceIn(0, 7)
         val ok = k.alts.filter { a ->
             val p = max(1, pps(a))
@@ -259,8 +281,10 @@ object Usb {
             val eff = (a.maxPkt and 0x7FF) * (1 + ((a.maxPkt shr 11) and 3))
             a.pcm && a.ch == 2 && k.rateOk(a, hz) && maxFrames * 2 * a.subslot <= eff
         }
-        if (ok.isEmpty()) { close(); return "${if (hz % 1000 == 0) "${hz / 1000}" else "%.1f".format(hz / 1000.0)} kHz is not supported by this DAC" }
-        val a = ok.filter { it.bits >= needBits }.minWithOrNull(compareBy({ it.bits }, { it.subslot })) ?: ok.maxWithOrNull(compareBy({ it.bits }, { it.subslot }))!!
+        if (ok.isEmpty()) { note("No format of this DAC fits $hz Hz"); close(); return "${if (hz % 1000 == 0) "${hz / 1000}" else "%.1f".format(hz / 1000.0)} kHz is not supported by this DAC" }
+        // Always the DAC's widest format: 16-bit music is padded with zeros, which is still bit-for-bit the same sound
+        val a = ok.maxWithOrNull(compareBy({ it.bits }, { it.subslot }))!!
+        note("Using ${a.bits}-bit format (alt ${a.alt}), endpoint 0x%02x, ${pps(a)} packets per second, $hz Hz".format(a.ep))
         reduced = a.bits < needBits
         bitsUsed = a.bits; bitsNeed = needBits
         syncText = when (a.sync) { 1 -> if (a.fbEp != 0) "async, feedback" else "async"; 2 -> "adaptive"; 3 -> "synchronous"; else -> "" }
@@ -282,6 +306,7 @@ object Usb {
         val fbep = if (a.sync == 1) a.fbEp else 0
         if (Native.start(cn.fileDescriptor, hz, a.ep, max(1, pps(a)), a.subslot, fbep) != 0) { close(); return "Could not start the USB driver" }
         rate = hz
+        note("Direct USB is running. Hardware volume: ${if (hwVolume) "yes" else "no (digital)"}")
         return null
     }
 

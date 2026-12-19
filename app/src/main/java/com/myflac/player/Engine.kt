@@ -171,9 +171,12 @@ object Engine {
     fun changeAutoDac(v: Boolean) { autoDac = v; prefs().edit().putBoolean("autoDac", v).apply() }
 
     /** Called when the app comes back to the front. Brings the screen back in line with the player. */
+    private var askedPermission = false
+
     fun resync() {
         playing = player.isPlaying
         refreshOutputs()
+        if ((directWanted || autoDac) && Usb.present(app) && !Usb.ready(app) && !askedPermission) { askedPermission = true; Usb.ask(app) }
         if (player.mediaItemCount > 0 && current == null) changed()
     }
 
