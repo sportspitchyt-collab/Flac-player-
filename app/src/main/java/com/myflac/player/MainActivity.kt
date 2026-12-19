@@ -78,6 +78,13 @@ class MainActivity : ComponentActivity() {
                 shapes = Shapes(small = RoundedCornerShape(14.dp), medium = RoundedCornerShape(20.dp), large = RoundedCornerShape(28.dp))) { App() }
         }
     }
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (Engine.directInfo != null && (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            Engine.stepDac(if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) 1 else -1)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); Engine.onIntent(intent) }
     override fun onResume() { super.onResume(); Engine.resync() }
     override fun onDestroy() {
@@ -95,6 +102,12 @@ fun App() {
     var pageBack by remember { mutableStateOf("") }
     val c = LocalContext.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) Library.addFolder(u) }
+    var battAsk by remember { mutableStateOf(!batteryFree(c) && !c.getSharedPreferences("p", 0).getBoolean("battAsked", false)) }
+    if (battAsk) AlertDialog({ battAsk = false; c.getSharedPreferences("p", 0).edit().putBoolean("battAsked", true).apply() },
+        title = { Text("Keep music playing in the background") },
+        text = { Text("Your phone may stop the player when the screen is off, which causes gaps or stops the song. Allow the app to run without battery restrictions.") },
+        confirmButton = { TextButton({ battAsk = false; c.getSharedPreferences("p", 0).edit().putBoolean("battAsked", true).apply(); askBatteryFree(c) }) { Text("Allow") } },
+        dismissButton = { TextButton({ battAsk = false; c.getSharedPreferences("p", 0).edit().putBoolean("battAsked", true).apply() }) { Text("Not now") } })
     val crashFile = remember { java.io.File(c.filesDir, "crash.txt") }
     var crash by remember { mutableStateOf(if (crashFile.exists()) crashFile.readText().take(3500) else null) }
     crash?.let { text ->
@@ -151,3 +164,14 @@ fun App() {
 }
 
 private fun Toast_(c: Context, s: String) = android.widget.Toast.makeText(c, s, android.widget.Toast.LENGTH_SHORT).show()
+
+fun batteryFree(c: Context) = try { c.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName) } catch (_: Exception) { false }
+
+fun askBatteryFree(c: Context) {
+    try { c.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + c.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    catch (_: Exception) { try { c.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} }
+}
+
+fun openAppSettings(c: Context) {
+    try { c.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + c.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+}

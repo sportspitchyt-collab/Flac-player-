@@ -14,6 +14,10 @@ import org.json.JSONObject
 import java.io.File
 import kotlin.concurrent.thread
 
+fun hasAllFiles(c: Context): Boolean =
+    if (android.os.Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
+    else c.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
 private class DocFile(val id: String, val name: String, val mod: Long, val size: Long)
 
 object Library {
@@ -83,6 +87,7 @@ object Library {
     }
 
     fun folderName(t: Uri): String {
+        if (t.scheme == "file") return "Phone: " + t.path
         val id = DocumentsContract.getTreeDocumentId(t)
         val vol = id.substringBefore(':'); val path = id.substringAfter(':', "").ifEmpty { "Storage root" }
         return (if (vol == "primary") "Internal: " else "SD/USB ($vol): ") + path
@@ -100,6 +105,15 @@ object Library {
         folders = folders + MusicFolder(u.toString(), folderName(u), 0, null)
         saveFolders()
         scan(u.toString())
+    }
+
+    /** Adds a folder by its real path. Needs all-files access. */
+    fun addPath(path: String) {
+        val u = Uri.fromFile(File(path)).toString()
+        if (folders.any { it.uri == u }) return
+        folders = folders + MusicFolder(u, folderName(Uri.parse(u)), 0, null)
+        saveFolders()
+        scan(u)
     }
 
     fun removeFolder(uri: String) {
@@ -122,7 +136,7 @@ object Library {
     fun isNoise(t: Track): Boolean {
         val path = ("/" + t.dir + "/").lowercase()
         if (recWords.any { path.contains(it) }) return true
-        val n = t.title.lowercase(); val f = t.uri.toString().substringAfterLast("%2F").lowercase()
+        val n = t.title.lowercase(); val f = t.uri.toString().substringAfterLast("%2F").substringAfterLast('/').lowercase()
         return recNames.any { n.startsWith(it) || f.startsWith(it) }
     }
 
@@ -137,6 +151,15 @@ object Library {
     fun subfolders(tree: Uri, done: (List<Triple<String, Int, String>>) -> Unit) {
         thread {
             val out = ArrayList<Triple<String, Int, String>>()
+            if (tree.scheme == "file") {
+                fun walkF(d: File, depth: Int) {
+                    val kids = d.listFiles { x -> x.isDirectory && !x.name.startsWith(".") && x.name != "Android" }?.sortedBy { it.name.lowercase() } ?: return
+                    for (k in kids) { out.add(Triple(k.absolutePath, depth, k.name)); if (depth < 6) walkF(k, depth + 1) }
+                }
+                walkF(File(tree.path!!), 0)
+                h.post { done(out) }
+                return@thread
+            }
             fun walk(id: String, depth: Int) {
                 try {
                     app.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id),
@@ -182,7 +205,9 @@ object Library {
             val now = System.currentTimeMillis()
             for (f in targets) {
                 val tree = Uri.parse(f.uri)
-                if (app.contentResolver.persistedUriPermissions.none { it.uri == tree && it.isReadPermission }) {
+                val isFile = tree.scheme == "file"
+                if (isFile && !hasAllFiles(app)) { status[f.uri] = 0 to "All-files access is off. Allow it in Music Folders, All files tab."; continue }
+                if (!isFile && app.contentResolver.persistedUriPermissions.none { it.uri == tree && it.isReadPermission }) {
                     status[f.uri] = 0 to "Permission lost. Remove the folder and add it again."; continue
                 }
                 var n = 0
@@ -201,13 +226,23 @@ object Library {
                             }
                         }
                     }
-                    walk(DocumentsContract.getTreeDocumentId(tree))
+                    if (isFile) {
+                        val root = File(tree.path!!)
+                        fun walkF(d: File) {
+                            if (d.absolutePath in skip) return
+                            for (k in d.listFiles() ?: return) {
+                                if (k.isDirectory) { if (k.name.startsWith(".") || (d == root && k.name == "Android")) continue; walkF(k) }
+                                else files.add(DocFile(k.absolutePath, k.name, k.lastModified(), k.length()))
+                            }
+                        }
+                        walkF(root)
+                    } else walk(DocumentsContract.getTreeDocumentId(tree))
                     val lrc = files.filter { it.name.endsWith(".lrc", true) }.associate { it.id.substringBeforeLast('.') to it.id }
                     for (d in files) {
                         val ext = d.name.substringAfterLast('.', "").lowercase()
                         if (ext !in audioExt) continue
                         val c = cache[d.id]
-                        val lrcUri = lrc[d.id.substringBeforeLast('.')]?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it).toString() }
+                        val lrcUri = lrc[d.id.substringBeforeLast('.')]?.let { if (isFile) Uri.fromFile(File(it)).toString() else DocumentsContract.buildDocumentUriUsingTree(tree, it).toString() }
                         found.add(if (c != null && c.modified == d.mod && c.size == d.size && c.folder == f.uri) c.copy(lrc = lrcUri) else readTrack(tree, f.uri, d, ext, lrcUri, c?.added ?: now))
                         n++
                         if (n % 15 == 0) h.post { progress = "${f.name}\n$n files" }
@@ -234,7 +269,7 @@ object Library {
     private fun num(s: String?) = s?.substringBefore('/')?.trim()?.toIntOrNull() ?: 0
 
     private fun readTrack(tree: Uri, folder: String, d: DocFile, ext: String, lrc: String?, added: Long): Track {
-        val u = DocumentsContract.buildDocumentUriUsingTree(tree, d.id)
+        val u = if (tree.scheme == "file") Uri.fromFile(File(d.id)) else DocumentsContract.buildDocumentUriUsingTree(tree, d.id)
         var title = d.name.substringBeforeLast('.'); var artist = ""; var album = ""; var genre = ""; var composer = ""
         var no = 0; var disc = 0; var year = 0; var dur = 0L; var rate = 0; var bits = 0; var ch = 2; var br = 0
         var rgT = Float.NaN; var rgA = Float.NaN; var pkT = 0f; var pkA = 0f

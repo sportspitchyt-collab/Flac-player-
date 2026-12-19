@@ -81,8 +81,9 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Row2(Icons.Rounded.PlayCircle, "Playback Settings", "Sleep timer, gapless, audio focus", { go("playback") }) }
             item { Row2(Icons.Rounded.Tune, "Equalizer and Sound", Sound.profileNames[Sound.profile] + if (Sound.dspActive) " (DSP on)" else "", { go("sound") }) }
             item { Row2(Icons.Rounded.GraphicEq, "Bass Enhancer", if (Bass.on) Bass.modeNames[Bass.mode] + " " + Bass.intensity + "%" else "Off", { go("bass") }) }
+            item { Row2(Icons.Rounded.BatteryChargingFull, "Background and battery", if (batteryFree(c)) "Unrestricted. Playback can continue with the screen off" else "Restricted. Tap to fix gaps and stops", { go("battery") }) }
             item { Row2(Icons.Rounded.Palette, "Appearance", listOf("Dark", "Light", "Follow system")[Engine.themeMode], { go("appearance") }) }
-            item { Row2(Icons.Rounded.Info, "About", "FLAC Music Player 9.1", { go("about") }) }
+            item { Row2(Icons.Rounded.Info, "About", "FLAC Music Player 9.2", { go("about") }) }
         }
         "audio" -> Page("Audio Output", back) {
             item { Label("Mode") }
@@ -101,6 +102,16 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Note("Direct mode sends music to the DAC with our own driver and skips Android's mixer. Volume then controls the DAC itself, or a digital level if the DAC has no volume control. Android's own bit-perfect path is used only when Direct USB is off, and only for 16-bit files.") }
         }
         "dac" -> DacPage(back)
+        "battery" -> {
+            var tick by remember { mutableStateOf(0) }
+            LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
+            Page("Background and battery", back) {
+                item { Note(if (tick >= 0 && batteryFree(c)) "Battery optimisation is off for this app. Good." else "Battery optimisation is on. Your phone may pause the music or cause gaps when the screen is off.", if (batteryFree(c)) Color(0xFF34D399) else Color(0xFFFBBF24)) }
+                item { Row2(Icons.Rounded.BatteryChargingFull, "Allow unrestricted background use", "Shows the system question. Choose Allow.", { askBatteryFree(c) }) }
+                item { Row2(Icons.Rounded.Settings, "Open this app's phone settings", "For the manufacturer's own battery switch", { openAppSettings(c) }) }
+                item { Note("On OnePlus and OxygenOS also do this: Settings, Apps, My FLAC, Battery usage, turn on Allow background activity. In the recent apps screen, lock My FLAC so it is not cleaned up. The app keeps the CPU awake while a song plays and shows a notification so Android treats it as a music player.") }
+            }
+        }
         "folders" -> FoldersPage(back)
         "scan" -> Page("Library Scanning", back) {
             item { Row2(Icons.Rounded.Refresh, "Rescan all folders", if (Library.scanning) Library.progress.replace("\n", ": ") else "Only changed files are re-read", { Library.scan(null) }) }
@@ -132,7 +143,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
                         Icon(Icons.Rounded.GraphicEq, null, Modifier.size(64.dp), tint = Color.White)
                     }
                     Text("FLAC Music Player", Modifier.padding(top = 18.dp), color = Pal.fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Version 9.1", color = Accent, modifier = Modifier.padding(top = 4.dp))
+                    Text("Version 9.2", color = Accent, modifier = Modifier.padding(top = 4.dp))
                     Text("Premium Local Music & Hi-Res Audio Player", Modifier.padding(top = 14.dp), color = Pal.dim, textAlign = TextAlign.Center)
                     Text("Developer / Builder", Modifier.padding(top = 28.dp), color = Pal.dim, fontSize = 12.sp)
                     Text("Muzaffar Shaik", color = Pal.fg, fontSize = 18.sp)
@@ -149,7 +160,46 @@ private fun FoldersPage(back: () -> Unit) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) Library.addFolder(u) }
     var remove by remember { mutableStateOf<MusicFolder?>(null) }
     var subs by remember { mutableStateOf<MusicFolder?>(null) }
+    var tab by remember { mutableStateOf(0) }
+    val c = LocalContext.current
+    var granted by remember { mutableStateOf(hasAllFiles(c)) }
+    LaunchedEffect(tab) { while (true) { granted = hasAllFiles(c); delay(1000) } }
+    val readPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = hasAllFiles(c) }
+    var cur by remember { mutableStateOf<String?>(null) }
+    val root = remember { android.os.Environment.getExternalStorageDirectory() }
+    val here = java.io.File(cur ?: root.path)
+    val extra = remember(granted) { java.io.File("/storage").listFiles { f -> f.isDirectory && f.name != "emulated" && f.name != "self" && f.canRead() }?.toList() ?: emptyList() }
+    val kids = remember(here.path, granted) { here.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }?.sortedBy { it.name.lowercase() } ?: emptyList() }
+    val audio = remember(here.path, granted) { here.listFiles { f -> f.isFile && f.extension.lowercase() in setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "aif", "aiff") }?.size ?: 0 }
     Page("Music Folders", back) {
+        item {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(tab == 0, { tab = 0 }, { Text("Chosen folders") })
+                FilterChip(tab == 1, { tab = 1 }, { Text("All files") })
+            }
+        }
+        if (tab == 1) {
+            item { Note("All-files access lets the app read your whole storage by real path, so you can add any folder or the whole phone. The app only reads. It never changes or deletes your files.") }
+            if (!granted) {
+                item { Row2(Icons.Rounded.Folder, "Allow all-files access", "Opens the phone setting. Turn it on for this app, then come back.", {
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        try { c.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + c.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        catch (_: Exception) { c.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    } else readPerm.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                }) }
+            } else {
+                item { Row2(Icons.Rounded.CreateNewFolder, "Add whole phone storage", root.path, { Library.addPath(root.path) }) }
+                items(extra) { v -> Row2(Icons.Rounded.CreateNewFolder, "Add SD card or USB storage", v.path, { Library.addPath(v.path) }) }
+                item { Label("Browse") }
+                item { Row2(Icons.Rounded.Folder, here.path, "$audio audio files directly in this folder" + if (added) ". Already in your library." else "", null) }
+                if (!added) item { Row2(Icons.Rounded.CreateNewFolder, "Add this folder with all its subfolders", "", { Library.addPath(here.path) }) }
+                if (here.path != root.path && here.parentFile != null) item { Row2(Icons.Rounded.KeyboardArrowUp, "Up one folder", here.parentFile!!.path, { cur = here.parentFile!!.path }) }
+                if (kids.isEmpty()) item { Note("No subfolders here.") }
+                items(kids) { k -> Row2(Icons.Rounded.Folder, k.name, "", { cur = k.path }) }
+            }
+            item { Label("In your library") }
+        }
+        if (tab == 0) {
         item { Label("Leave out") }
         item { Row2(Icons.Rounded.MicOff, "Call recordings and voice notes", "Hides files in recorder, call, voice and WhatsApp audio folders or named like recordings. Ringtone, alarm and notification folders too.", null) { Switch(Library.skipRec, { Library.changeSkipRec(it) }) } }
         item { Row2(Icons.Rounded.Timer, "Short audio files", "Hides songs shorter than ${Library.minSeconds} seconds", null) { Switch(Library.skipShort, { Library.changeSkipShort(it) }) } }
@@ -157,6 +207,7 @@ private fun FoldersPage(back: () -> Unit) {
         item { Note("${Library.hidden} files are hidden by these rules. Your files are not touched. Switch a rule off to see them again.") }
         item { Label("Folders") }
         item { Row2(Icons.Rounded.CreateNewFolder, "Add folder", "Internal storage, SD card or USB storage. Tap and pick a folder.", { pick.launch(null) }) }
+        }
         if (Library.scanning) item { Note("Scanning...\n" + Library.progress, Accent) }
         if (Library.folders.isEmpty()) item { Note("No folders yet.") }
         items(Library.folders) { f ->

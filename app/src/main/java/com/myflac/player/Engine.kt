@@ -67,9 +67,9 @@ object Engine {
         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build()
     private fun prefs() = app.getSharedPreferences("p", 0)
 
-    fun postDirectInfo(s: String?) { h.post { directInfo = s } }
+    fun postDirectInfo(s: String?) { h.post { val was = directInfo != null; directInfo = s; if (was != (s != null)) volPlayer?.infoChanged() } }
     fun notify(s: String) { h.post { notice = s } }
-    fun directBroken(s: String) { h.post { directWanted = false; directInfo = null; notice = s; prefs().edit().putBoolean("direct", false).apply() } }
+    fun directBroken(s: String) { h.post { directWanted = false; directInfo = null; volPlayer?.infoChanged(); notice = s; prefs().edit().putBoolean("direct", false).apply() } }
 
     fun init(c: Context) {
         if (started) return
@@ -393,8 +393,14 @@ object Engine {
         route(current)
     }
 
+    var volPlayer: VolPlayer? = null
+    /** One step is 1 dB of the DAC's 60 dB window. Used by the phone's volume buttons. */
+    fun stepDac(dir: Int) { h.post { changeDirectVolume((directVolume + dir / 60f).coerceIn(0f, 1f)) } }
+    fun setDacLevel(level: Int) { h.post { changeDirectVolume((level / 60f).coerceIn(0f, 1f)) } }
+
     fun changeDirectVolume(f: Float) {
         directVolume = f
+        h.post { volPlayer?.volChanged() }
         Usb.volume = f
         prefs().edit().putFloat("dvol", f).apply()
         io.execute { if (Usb.isOpen) Usb.applyVolume(f) }
@@ -469,7 +475,8 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         Engine.init(this)
-        session = MediaSession.Builder(this, Engine.player).build()
+        val vp = VolPlayer(Engine.player); Engine.volPlayer = vp
+        session = MediaSession.Builder(this, vp).build()
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -480,4 +487,30 @@ class PlaybackService : MediaSessionService() {
         session = null
         super.onDestroy()
     }
+}
+
+/** Lets the phone's volume buttons, also with the screen off, move the DAC volume while Direct USB is on. */
+class VolPlayer(p: Player) : androidx.media3.common.ForwardingPlayer(p) {
+    private val subs = java.util.concurrent.CopyOnWriteArrayList<Player.Listener>()
+    private fun on() = Engine.directInfo != null
+    override fun addListener(listener: Player.Listener) { subs.add(listener); super.addListener(listener) }
+    override fun removeListener(listener: Player.Listener) { subs.remove(listener); super.removeListener(listener) }
+    override fun getAvailableCommands(): Player.Commands {
+        val c = super.getAvailableCommands()
+        return if (on()) c.buildUpon().addAll(Player.COMMAND_GET_DEVICE_VOLUME, Player.COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS, Player.COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS, Player.COMMAND_SET_DEVICE_VOLUME, Player.COMMAND_ADJUST_DEVICE_VOLUME).build() else c
+    }
+    override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
+    override fun getDeviceInfo(): androidx.media3.common.DeviceInfo =
+        if (on()) androidx.media3.common.DeviceInfo.Builder(androidx.media3.common.DeviceInfo.PLAYBACK_TYPE_REMOTE).setMinVolume(0).setMaxVolume(60).build() else super.getDeviceInfo()
+    override fun getDeviceVolume(): Int = if (on()) Math.round(Engine.directVolume * 60f) else super.getDeviceVolume()
+    override fun isDeviceMuted(): Boolean = if (on()) false else super.isDeviceMuted()
+    override fun setDeviceVolume(volume: Int, flags: Int) { if (on()) Engine.setDacLevel(volume) else super.setDeviceVolume(volume, flags) }
+    override fun increaseDeviceVolume(flags: Int) { if (on()) Engine.stepDac(1) else super.increaseDeviceVolume(flags) }
+    override fun decreaseDeviceVolume(flags: Int) { if (on()) Engine.stepDac(-1) else super.decreaseDeviceVolume(flags) }
+    override fun setDeviceMuted(muted: Boolean, flags: Int) { if (!on()) super.setDeviceMuted(muted, flags) }
+    @Suppress("OVERRIDE_DEPRECATION") override fun setDeviceVolume(volume: Int) { if (on()) Engine.setDacLevel(volume) else super.setDeviceVolume(volume) }
+    @Suppress("OVERRIDE_DEPRECATION") override fun increaseDeviceVolume() { if (on()) Engine.stepDac(1) else super.increaseDeviceVolume() }
+    @Suppress("OVERRIDE_DEPRECATION") override fun decreaseDeviceVolume() { if (on()) Engine.stepDac(-1) else super.decreaseDeviceVolume() }
+    fun volChanged() { subs.forEach { it.onDeviceVolumeChanged(deviceVolume, false) } }
+    fun infoChanged() { subs.forEach { it.onDeviceInfoChanged(deviceInfo); it.onAvailableCommandsChanged(availableCommands); it.onDeviceVolumeChanged(deviceVolume, false) } }
 }
