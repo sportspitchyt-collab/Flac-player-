@@ -22,4 +22,9 @@ object Native {
     @JvmStatic external fun error(): Int
     @JvmStatic external fun under(): Int
     @JvmStatic external fun isoErr(): Int
+    @JvmStatic external fun run()
+    @JvmStatic external fun maxGap(): Int
+    @JvmStatic external fun underEv(): Int
+    @JvmStatic external fun isoEv(): Int
+    @JvmStatic external fun lastEv(): Long
 }

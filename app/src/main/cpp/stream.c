@@ -10,6 +10,7 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <errno.h>
+#include <time.h>
 #ifndef USBDEVFS_GET_SPEED
 #define USBDEVFS_GET_SPEED _IO('U', 31)
 #endif
@@ -31,7 +32,9 @@ struct slot { struct usbdevfs_urb *urb; int real; int gen; int busy; int fb; };
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t th;
 static int running, stopping, paused, failed, fd_, rate_, gen;
-static volatile int under, isoerr, primed;
+static volatile int under, isoerr, primed, loopDone, underEv, isoEv, underState, isoState, maxGapMs;
+static volatile int64_t flushT, lastEvMs = -1, lastReap;
+static int64_t nowms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 static int ep_, pps_, sub_, fbep_, npkt, maxf, FB;
 static int32_t *ring; static int cap, head, count, inflight;
 static int64_t played;
@@ -66,7 +69,11 @@ static int submit(struct slot *s) {
         head = (head + 1) % cap;
     }
     if (take > 0) primed = 1;
-    if (!paused && primed && take < frames) under++;
+    if (!paused && primed && take < frames) {
+        under++;
+        if (!underState) { underEv++; lastEvMs = nowms() - flushT; }
+        underState = 1;
+    } else underState = 0;
     count -= take; inflight += take;
     s->real = take; s->gen = gen;
     pthread_mutex_unlock(&mu);
@@ -117,8 +124,10 @@ static void *loop(void *x) {
         struct slot *s = r->usercontext;
         s->busy = 0;
         if (s->fb) { read_fb(r); if (submit_fb() < 0) fbep_ = 0; continue; }
-        if (r->status != 0) isoerr++;
-        else for (int k = 0; k < r->number_of_packets; k++) if (r->iso_frame_desc[k].status != 0) { isoerr++; break; }
+        int bad = r->status != 0;
+        if (!bad) for (int k = 0; k < r->number_of_packets; k++) if (r->iso_frame_desc[k].status != 0) { bad = 1; break; }
+        if (bad) { isoerr++; if (!isoState) { isoEv++; lastEvMs = nowms() - flushT; } isoState = 1; } else isoState = 0;
+        { int64_t t = nowms(); if (lastReap && t - lastReap > maxGapMs) maxGapMs = (int)(t - lastReap); lastReap = t; }
         pthread_mutex_lock(&mu);
         if (s->gen == gen) { inflight -= s->real; played += s->real; }
         pthread_mutex_unlock(&mu);
@@ -135,6 +144,7 @@ static void *loop(void *x) {
         if (!left) break;
         usleep(3000);
     }
+    loopDone = 1;
     return x;
 }
 
@@ -146,7 +156,7 @@ int us_start(int fd, int rate, int ep, int pps, int sub, int fbep) {
     npkt = pps >= 8000 ? 16 : (pps >= 1000 ? 2 : 1);
     maxf = (int)(((int64_t)rate * 1002 / 1000 + pps - 1) / pps) + 1;
     nominal = ((int64_t)rate << 16) / pps; fbv = nominal;
-    stopping = failed = 0; paused = 1; acc = 0; under = 0; isoerr = 0; primed = 0;
+    stopping = failed = 0; paused = 1; acc = 0; under = 0; isoerr = 0; primed = 0; loopDone = 0; underEv = isoEv = underState = isoState = maxGapMs = 0; lastEvMs = -1; lastReap = 0; flushT = nowms();
     cap = rate / 3; ring = malloc((size_t)cap * 8);
     head = count = inflight = 0; played = 0; gen++;
     for (int i = 0; i < NURB; i++) {
@@ -162,13 +172,20 @@ int us_start(int fd, int rate, int ep, int pps, int sub, int fbep) {
         u->number_of_packets = 8; u->buffer = malloc(8 * 4); u->usercontext = &fbslot;
         fbslot.urb = u;
     }
+#ifdef HOST_TEST
     if (pthread_create(&th, NULL, loop, NULL)) return -1;
+#endif
     running = 1;
     return 0;
 }
 void us_stop(void) {
     if (!running) return;
-    stopping = 1; pthread_join(th, NULL);
+    stopping = 1;
+#ifdef HOST_TEST
+    pthread_join(th, NULL);
+#else
+    for (int t = 0; t < 1500 && !loopDone; t++) usleep(2000);
+#endif
     for (int i = 0; i < NURB; i++) if (!slots[i].busy) { free(slots[i].urb->buffer); free(slots[i].urb); }
     if (fbslot.urb && !fbslot.busy) { free(fbslot.urb->buffer); free(fbslot.urb); }
     free(ring); ring = NULL; running = 0;
@@ -186,7 +203,7 @@ int us_write(const int32_t *src, int frames) {
     return n;
 }
 void us_pause(int p) { pthread_mutex_lock(&mu); paused = p; pthread_mutex_unlock(&mu); }
-void us_flush(void) { pthread_mutex_lock(&mu); head = count = inflight = 0; played = 0; gen++; primed = 0; pthread_mutex_unlock(&mu); }
+void us_flush(void) { pthread_mutex_lock(&mu); head = count = inflight = 0; played = 0; gen++; primed = 0; flushT = nowms(); pthread_mutex_unlock(&mu); }
 int64_t us_played(void) { pthread_mutex_lock(&mu); int64_t v = played; pthread_mutex_unlock(&mu); return v; }
 int us_pending(void) { pthread_mutex_lock(&mu); int v = count + inflight; pthread_mutex_unlock(&mu); return v; }
 int us_error(void) { return failed; }
@@ -211,4 +228,9 @@ F(jint, error)(JNIEnv *e, jclass c) { return us_error(); }
 F(jint, free)(JNIEnv *e, jclass c) { return us_free(); }
 F(jint, under)(JNIEnv *e, jclass c) { return under; }
 F(jint, isoErr)(JNIEnv *e, jclass c) { return isoerr; }
+F(void, run)(JNIEnv *e, jclass c) { loop(NULL); }
+F(jint, maxGap)(JNIEnv *e, jclass c) { return maxGapMs; }
+F(jint, underEv)(JNIEnv *e, jclass c) { return underEv; }
+F(jint, isoEv)(JNIEnv *e, jclass c) { return isoEv; }
+F(jlong, lastEv)(JNIEnv *e, jclass c) { return (jlong)lastEvMs; }
 #endif

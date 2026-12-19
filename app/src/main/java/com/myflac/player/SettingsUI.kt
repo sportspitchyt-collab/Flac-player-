@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -83,7 +84,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Row2(Icons.Rounded.Tune, "Equalizer and Sound", Sound.profileNames[Sound.profile] + if (Sound.dspActive) " (DSP on)" else "", { go("sound") }) }
             item { Row2(Icons.Rounded.GraphicEq, "Bass Enhancer", if (Bass.on) Bass.modeNames[Bass.mode] + " " + Bass.intensity + "%" else "Off", { go("bass") }) }
             item { Row2(Icons.Rounded.BatteryChargingFull, "Background and battery", if (batteryFree(c)) "Unrestricted. Playback can continue with the screen off" else "Restricted. Tap to fix gaps and stops", { go("battery") }) }
-            item { Row2(Icons.Rounded.Palette, "Appearance", listOf("Dark", "Light", "Follow system")[Engine.themeMode], { go("appearance") }) }
+            item { Row2(Icons.Rounded.Palette, "Personalization", (if (Engine.themeId == "auto") "Follow system" else Themes.resolve(Engine.themeId, true).name) + ", animations " + (if (Fx.on) "on" else "off"), { go("personalize") }) }
             item { Row2(Icons.Rounded.Info, "About", "FLAC Music Player 9.2", { go("about") }) }
         }
         "audio" -> Page("Audio Output", back) {
@@ -109,6 +110,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             Page("Background and battery", back) {
                 item { Note(if (tick >= 0 && batteryFree(c)) "Battery optimisation is off for this app. Good." else "Battery optimisation is on. Your phone may pause the music or cause gaps when the screen is off.", if (batteryFree(c)) Color(0xFF34D399) else Color(0xFFFBBF24)) }
                 item { Row2(Icons.Rounded.BatteryChargingFull, "Allow unrestricted background use", "Shows the system question. Choose Allow.", { askBatteryFree(c) }) }
+                item { Row2(Icons.Rounded.BatteryChargingFull, "Open the battery optimisation list", "Choose All apps, My FLAC, Don't optimize", { openBatteryList(c) }) }
                 item { Row2(Icons.Rounded.Settings, "Open this app's phone settings", "For the manufacturer's own battery switch", { openAppSettings(c) }) }
                 item { Note("On OnePlus and OxygenOS also do this: Settings, Apps, My FLAC, Battery usage, turn on Allow background activity. In the recent apps screen, lock My FLAC so it is not cleaned up. The app keeps the CPU awake while a song plays and shows a notification so Android treats it as a music player.") }
             }
@@ -132,10 +134,36 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
         }
         "sound" -> SoundPage(back)
         "bass" -> BassPage(back)
-        "appearance" -> Page("Appearance", back) {
-            item { Opt(Engine.themeMode == 0, "Dark") { Engine.setTheme(0) } }
-            item { Opt(Engine.themeMode == 1, "Light") { Engine.setTheme(1) } }
-            item { Opt(Engine.themeMode == 2, "Follow system") { Engine.setTheme(2) } }
+        "personalize", "appearance" -> Page("Personalization", back) {
+            item { Label("Theme") }
+            item { Opt(Engine.themeId == "auto", "Follow system", "Midnight when the phone is dark, Daylight when it is light") { Engine.useTheme("auto") } }
+            items(Themes.list.chunked(2)) { row ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { th -> ThemeCard(th, Engine.themeId == th.id, Modifier.weight(1f)) { Engine.useTheme(th.id) } }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            item { Label("Accent colour") }
+            item {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ Engine.useAccent(0L) }) { Text(if (Engine.accentArgb == 0L) "Theme colour ✓" else "Theme colour") }
+                    Themes.accents.forEach { v ->
+                        Box(Modifier.size(38.dp).clip(CircleShape).background(Color(v.toInt())).border(if (Engine.accentArgb == v) 3.dp else 0.dp, Pal.fg, CircleShape).clickable { Engine.useAccent(v) })
+                    }
+                }
+            }
+            item { Label("Animations") }
+            item { Row2(Icons.Rounded.AutoAwesome, "Animations", "Master switch. Off makes the app calm and saves battery.", null) { Switch(Fx.on, { Fx.putFlag("on", it) }) } }
+            if (Fx.on) {
+                item { Slide("Speed", Fx.speed, 0.5f..2f, "%.1fx".format(Fx.speed)) { Fx.putSpeed(Math.round(it * 10) / 10f) } }
+                item { Row2(Icons.Rounded.Waves, "Flowing background", "Slow drifting colour glows, and a moving album backdrop in Now Playing", null) { Switch(Fx.flow, { Fx.putFlag("flow", it) }) } }
+                item { Row2(Icons.Rounded.SwapHoriz, "Page slide", "Screens slide and fade when you change tab", null) { Switch(Fx.pages, { Fx.putFlag("pages", it) }) } }
+                item { Row2(Icons.Rounded.TouchApp, "Press bounce", "Songs and cards spring back when tapped", null) { Switch(Fx.bounce, { Fx.putFlag("bounce", it) }) } }
+                item { Row2(Icons.Rounded.FormatListBulleted, "List motion", "Songs move smoothly when lists change", null) { Switch(Fx.list, { Fx.putFlag("list", it) }) } }
+                item { Row2(Icons.Rounded.Album, "Album art breathing", "Cover gently pulses while music plays", null) { Switch(Fx.art, { Fx.putFlag("art", it) }) } }
+                item { Row2(Icons.Rounded.Equalizer, "Playing bars", "Dancing bars beside the song that is playing", null) { Switch(Fx.bars, { Fx.putFlag("bars", it) }) } }
+            }
+            item { Note("Changes apply at once. Flowing background keeps the screen drawing, so turn it off if you want the lowest battery use.") }
         }
         "about" -> Page("About", back) {
             item {
@@ -427,5 +455,17 @@ private fun DacPage(back: () -> Unit) {
         item { Note("Use the DAC volume first. If it is still too quiet with the DAC volume at the top, raise the app gain. Above 0 dB a limiter stops clipping. Any app gain other than 0 is processing, so output is not bit-perfect.") }
         item { Note("Works with USB Audio Class 1 and 2 DACs and dongles, in stereo, at the rates and bit depths each one reports. If a DAC cannot play a song's sample rate, that song plays through Android's output instead. DACs with no hardware volume get a digital level, which is processing and not bit-perfect. Asynchronous DACs use their feedback endpoint to stay in time. Only the Audiocular Spark has been tested on a real phone; other DACs are untested, so tell me if one misbehaves.") }
         if (Engine.notice.isNotEmpty()) item { Note(Engine.notice, Accent) }
+    }
+}
+
+@Composable
+private fun ThemeCard(th: ThemeDef, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(16.dp)).background(th.bg).border(if (selected) 3.dp else 1.dp, if (selected) th.accent else th.fg.copy(alpha = .15f), RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(22.dp).clip(CircleShape).background(Brush.linearGradient(listOf(th.accent, th.accent2))))
+            Box(Modifier.weight(1f).height(22.dp).clip(RoundedCornerShape(8.dp)).background(th.card))
+        }
+        Text(th.name + if (selected) "  ✓" else "", Modifier.padding(top = 8.dp), color = th.fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(if (th.dark) "Dark" else "Light", color = th.fg.copy(alpha = .6f), fontSize = 11.sp)
     }
 }

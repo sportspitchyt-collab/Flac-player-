@@ -73,7 +73,8 @@ class MainActivity : ComponentActivity() {
         Engine.onIntent(intent)
         controller = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
         setContent {
-            Pal.dark = when (Engine.themeMode) { 0 -> true; 1 -> false; else -> isSystemInDarkTheme() }
+            Pal.theme = Themes.resolve(Engine.themeId, isSystemInDarkTheme())
+            Pal.accentOverride = if (Engine.accentArgb != 0L) Color(Engine.accentArgb.toInt()) else null
             MaterialTheme(if (Pal.dark) darkColorScheme(primary = Accent, background = Pal.bg, surface = Pal.bg) else lightColorScheme(primary = Accent, background = Pal.bg, surface = Pal.bg),
                 shapes = Shapes(small = RoundedCornerShape(14.dp), medium = RoundedCornerShape(20.dp), large = RoundedCornerShape(28.dp))) { App() }
         }
@@ -124,15 +125,14 @@ fun App() {
         }
     }
     val tabs = listOf("Home" to Icons.Rounded.Home, "Library" to Icons.Rounded.LibraryMusic, "Playlists" to Icons.Rounded.QueueMusic, "Now Playing" to Icons.Rounded.PlayCircle)
-    Box(Modifier.fillMaxSize().background(Pal.bg).drawBehind {
-        drawRect(Brush.verticalGradient(listOf(Accent.copy(alpha = if (Pal.dark) .24f else .12f), Color.Transparent), endY = size.height * .42f))
-    }) {
+    Box(Modifier.fillMaxSize().background(Pal.bg).flowBackground()) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).statusBarsPadding()) {
                 val d = detail
                 AnimatedContent(tab to (d?.title), transitionSpec = {
                     val dir = if (targetState.first >= initialState.first) 1 else -1
-                    (fadeIn(tween(280)) + slideInHorizontally(spring(dampingRatio = .9f, stiffness = 380f)) { dir * it / 6 }) togetherWith (fadeOut(tween(140)) + slideOutHorizontally(tween(220)) { -dir * it / 10 })
+                    if (!Fx.use(Fx.pages)) EnterTransition.None togetherWith ExitTransition.None
+                    else (fadeIn(tween(Fx.ms(280))) + slideInHorizontally(spring(dampingRatio = .9f, stiffness = 380f * Fx.speed)) { dir * it / 6 }) togetherWith (fadeOut(tween(Fx.ms(140))) + slideOutHorizontally(tween(Fx.ms(220))) { -dir * it / 10 })
                 }, label = "page") { (t, _) ->
                     if (d != null) DetailScreen(d) { detail = null }
                     else when (t) {
@@ -168,8 +168,15 @@ private fun Toast_(c: Context, s: String) = android.widget.Toast.makeText(c, s, 
 fun batteryFree(c: Context) = try { c.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName) } catch (_: Exception) { false }
 
 fun askBatteryFree(c: Context) {
-    try { c.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + c.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    catch (_: Exception) { try { c.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} }
+    val oem = android.os.Build.MANUFACTURER.lowercase() in setOf("oneplus", "oppo", "realme")
+    // OnePlus, Oppo and Realme phones skip the quick question and open app info, so go to the list where "Don't optimize" can be set
+    if (!oem) try { c.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + c.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return } catch (_: Exception) {}
+    openBatteryList(c)
+}
+
+fun openBatteryList(c: Context) {
+    android.widget.Toast.makeText(c, "Open All apps, pick My FLAC, choose Don't optimize", android.widget.Toast.LENGTH_LONG).show()
+    try { c.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { openAppSettings(c) }
 }
 
 fun openAppSettings(c: Context) {

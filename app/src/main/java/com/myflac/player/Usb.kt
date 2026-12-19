@@ -305,6 +305,11 @@ object Usb {
         if (target == null || !cn.setInterface(target)) { close(); return "Could not start the USB stream" }
         val fbep = if (a.sync == 1) a.fbEp else 0
         if (Native.start(cn.fileDescriptor, hz, a.ep, max(1, pps(a)), a.subslot, fbep) != 0) { close(); return "Could not start the USB driver" }
+        // The USB pump runs on a Java thread so Android gives it real audio priority and keeps it on a fast core
+        kotlin.concurrent.thread(name = "usb-audio", isDaemon = true) {
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) } catch (_: Throwable) {}
+            Native.run()
+        }
         rate = hz
         note("Direct USB is running. Hardware volume: ${if (hwVolume) "yes" else "no (digital)"}")
         return null

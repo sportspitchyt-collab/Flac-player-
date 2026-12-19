@@ -69,8 +69,10 @@ fun AudioInfo(close: () -> Unit) {
         "Bass enhancer" to (if (Bass.running()) Bass.modeNames[Bass.mode] + ", level lowered %.1f dB, limiter hits %d".format(Bass.headroomDb, Bass.limited) else if (Bass.on) "on, but only works in Direct USB" else "off"),
         "ReplayGain applied" to (if (Engine.rgNowState != 0.0) "%+.1f dB (%s)".format(Engine.rgNowState, if (Engine.rgMode == 2) "album" else "track") else if (Engine.rgMode == 0) "off" else "none (no tag in this file)"),
         "Crossfeed" to listOf("off", "light", "medium", "strong")[Sound.cross],
-        "USB underruns" to (if (direct) Native.under().toString() + " (gaps in the stream)" else "n/a"),
-        "USB bus errors" to (if (direct) Native.isoErr().toString() + " (packets the DAC link dropped)" else "n/a"),
+        "USB underruns" to (if (direct) "${Native.under() * 2} ms of silence in ${Native.underEv()} events (app did not feed in time)" else "n/a"),
+        "USB bus errors" to (if (direct) "${Native.isoErr() * 2} ms lost in ${Native.isoEv()} events (DAC link dropped packets)" else "n/a"),
+        "USB thread worst delay" to (if (direct) "${Native.maxGap()} ms (gaps start above about 90 ms)" else "n/a"),
+        "Last USB gap" to (if (direct) Native.lastEv().let { if (it < 0) "none" else "%.1f s after a song start or seek".format(it / 1000.0) } else "n/a"),
         "Clipped samples" to (if (direct) DirectSink.clips.toString() else "n/a"),
         "Start of song" to (if (direct) "short fade-in (about 40 ms) after start or seek" else "n/a"))
     AlertDialog(close, confirmButton = { TextButton(close) { Text("Close") } }, title = { Text("Audio information") }, text = {
@@ -92,14 +94,16 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
         while (true) {
             pos = Engine.player.currentPosition
             dur = Engine.player.duration.coerceAtLeast(0)
-            val a = Engine.abA; val b = Engine.abB
-            if (a != null && b != null && pos >= b) Engine.player.seekTo(a)
-            delay(if (a != null && b != null) 80 else 250)
+            delay(250)
         }
     }
     val scale by animateFloatAsState(if (Engine.playing) 1f else .78f, spring(dampingRatio = .6f, stiffness = 260f), label = "art")
+    val breathe by rememberInfiniteTransition(label = "br").animateFloat(1f, 1.03f, infiniteRepeatable(tween(Fx.ms(2800), easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "br")
+    val drift by rememberInfiniteTransition(label = "dr").animateFloat(0f, 1f, infiniteRepeatable(tween(Fx.ms(30000), easing = LinearEasing), RepeatMode.Reverse), label = "dr")
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        Crossfade(t.uri, animationSpec = tween(700), label = "bg") { Cover(it, Modifier.fillMaxSize().blur(90.dp), 96, 0.dp) }
+        Crossfade(t.uri, animationSpec = tween(Fx.ms(700)), label = "bg") {
+            Cover(it, Modifier.fillMaxSize().graphicsLayer { if (Fx.use(Fx.flow)) { val z = 1.25f + .1f * drift; scaleX = z; scaleY = z; translationX = (drift - .5f) * size.width * .12f; translationY = (.5f - drift) * size.height * .06f } }.blur(90.dp), 96, 0.dp)
+        }
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .58f)))
         Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -118,7 +122,7 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
                         1 -> LyricsView(t, pos)
                         2 -> QueueView()
                         else -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                            Cover(t.uri, Modifier.fillMaxWidth().aspectRatio(1f, matchHeightConstraintsFirst = true).scale(scale).shadow(30.dp, RoundedCornerShape(18.dp)), 900, 18.dp)
+                            Cover(t.uri, Modifier.fillMaxWidth().aspectRatio(1f, matchHeightConstraintsFirst = true).scale(scale * (if (Engine.playing && Fx.use(Fx.art)) breathe else 1f)).shadow(30.dp, RoundedCornerShape(18.dp)), 900, 18.dp)
                         }
                     }
                 }
@@ -164,11 +168,6 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
                     IconButton({ timerMenu = true }) { Icon(Icons.Rounded.Bedtime, "Sleep timer", tint = if (Engine.timer > 0) Accent else Color.White.copy(alpha = .6f)) }
                     DropdownMenu(timerMenu, { timerMenu = false }) { listOf(0, 15, 30, 45, 60).forEach { m -> DropdownMenuItem({ Text(if (m == 0) "Timer off" else "$m minutes") }, { Engine.sleepIn(m); timerMenu = false }) } }
                 }
-                IconButton({
-                    when { Engine.abA == null -> Engine.abA = Engine.player.currentPosition
-                        Engine.abB == null -> { val p = Engine.player.currentPosition; if (p > Engine.abA!! + 500) Engine.abB = p }
-                        else -> { Engine.abA = null; Engine.abB = null } }
-                }) { Text(when { Engine.abA == null -> "A-B"; Engine.abB == null -> "A..."; else -> "A↔B" }, color = if (Engine.abA != null) Accent else Color.White.copy(alpha = .6f), fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                 IconButton({ view = if (view == 2) 0 else 2 }) { Icon(Icons.Rounded.QueueMusic, "Queue", tint = if (view == 2) Accent else Color.White.copy(alpha = .6f)) }
             }
         }
@@ -218,11 +217,12 @@ fun LyricsView(t: Track, rawPos: Long) {
             TextButton({ text = raw ?: ""; paste = true }) { Text("Type / paste", fontSize = 12.sp) }
             TextButton({ Engine.changeLyricsSize(Engine.lyricsSize - 0.1f) }) { Text("A-", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
             TextButton({ Engine.changeLyricsSize(Engine.lyricsSize + 0.1f) }) { Text("A+", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-            if (synced) {
-                TextButton({ Engine.setLyricsOffset(t, Engine.lyricsOffset - 500) }) { Text("-0.5 s", fontSize = 12.sp) }
-                Text("%+.1f s".format(Engine.lyricsOffset / 1000.0), color = Accent, fontSize = 12.sp)
-                TextButton({ Engine.setLyricsOffset(t, Engine.lyricsOffset + 500) }) { Text("+0.5 s", fontSize = 12.sp) }
-            }
+        }
+        if (synced) Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
+            OutlinedButton({ Engine.setLyricsOffset(t, Engine.lyricsOffset - 500) }) { Text("-0.5 s", fontSize = 13.sp, color = Color.White) }
+            Text("%+.1f s".format(Engine.lyricsOffset / 1000.0), Modifier.padding(horizontal = 14.dp), color = Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            OutlinedButton({ Engine.setLyricsOffset(t, Engine.lyricsOffset + 500) }) { Text("+0.5 s", fontSize = 13.sp, color = Color.White) }
+            if (Engine.lyricsOffset != 0) TextButton({ Engine.setLyricsOffset(t, 0) }) { Text("Reset", fontSize = 12.sp) }
         }
         if (Engine.lyricsFrom.isNotEmpty()) Text("Lyrics: " + Engine.lyricsFrom + if (synced) "  ·  + shows lines sooner" else "", color = Color.White.copy(alpha = .4f), fontSize = 11.sp)
         Box(Modifier.weight(1f).fillMaxWidth()) {

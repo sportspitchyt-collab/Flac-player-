@@ -50,15 +50,14 @@ object Engine {
     var directInfo by mutableStateOf<String?>(null)
     var directVolume by mutableStateOf(0.15f)
     var notice by mutableStateOf("")
-    var themeMode by mutableStateOf(0)
+    var themeId by mutableStateOf("midnight")
+    var accentArgb by mutableStateOf(0L)
     var rgMode by mutableStateOf(0)
     var rgNowState by mutableStateOf(0.0)
     @Volatile var rgNow = 0.0
     var usbPresent by mutableStateOf(false)
     var autoDac by mutableStateOf(true)
     var outNow by mutableStateOf("")
-    var abA by mutableStateOf<Long?>(null)
-    var abB by mutableStateOf<Long?>(null)
     private var fx: DynamicsProcessing? = null
     private var bpDevice: AudioDeviceInfo? = null
     private var started = false
@@ -79,7 +78,9 @@ object Engine {
         val p = prefs()
         directWanted = p.getBoolean("direct", false)
         directVolume = p.getFloat("dvol", 0.15f)
-        themeMode = p.getInt("theme", 0)
+        themeId = p.getString("themeId", null) ?: when (p.getInt("theme", 0)) { 1 -> "daylight"; 2 -> "auto"; else -> "midnight" }
+        accentArgb = p.getLong("accent", 0L)
+        Fx.init(app)
         rgMode = p.getInt("rg", 0)
         lyricsSize = p.getFloat("lrcSize", 1f)
         appGainDb = p.getFloat("again", 0f); appGain = 10.0.pow(appGainDb / 20.0)
@@ -235,7 +236,6 @@ object Engine {
         val t = queue.getOrNull(player.currentMediaItemIndex)
         current = t
         lyrics = null
-        abA = null; abB = null
         updateRg()
         if (t == null) return
         Library.played(t)
@@ -440,7 +440,8 @@ object Engine {
 
     fun processing() = Sound.dspActive || Bass.running() || rgNowState != 0.0 || (directInfo != null && (DirectSink.stretching || Usb.softGain() != 1.0 || Usb.reduced || appGainDb != 0f))
 
-    fun setTheme(m: Int) { themeMode = m; prefs().edit().putInt("theme", m).apply() }
+    fun useTheme(id: String) { themeId = id; prefs().edit().putString("themeId", id).apply() }
+    fun useAccent(v: Long) { accentArgb = v; prefs().edit().putLong("accent", v).apply() }
     fun releaseAll() { player.stop(); clearBitPerfect() }
 
     private val sleep = Runnable { player.pause(); timer = 0 }

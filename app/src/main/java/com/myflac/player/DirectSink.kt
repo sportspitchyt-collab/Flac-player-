@@ -165,7 +165,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
                 var g = rgCur
                 if (ramp > 0) { g *= (2048 - ramp) / 2048.0; ramp-- }
                 d0 *= g; d1 *= g
-                if (dsp.active || bass.active || rgTarget > 1.0) { bass.limit(d0, d1); d0 = bass.outL; d1 = bass.outR }
+                if (dsp.active || bass.active || rgTarget > 1.0 || rgCur > 1.0) { bass.limit(d0, d1); d0 = bass.outL; d1 = bass.outR }
                 tmp[2 * i] = q(d0); tmp[2 * i + 1] = q(d1)
             } else { tmp[2 * i] = v0; tmp[2 * i + 1] = v1 }
         }

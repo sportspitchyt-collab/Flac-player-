@@ -42,16 +42,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
-val Accent = Color(0xFF9B6BFF)
-val Accent2 = Color(0xFFF472B6)
+val Accent: Color get() = Pal.accent
+val Accent2: Color get() = Pal.accent2
 
 object Pal {
-    var dark by mutableStateOf(true)
-    val bg get() = if (dark) Color(0xFF0A0A12) else Color(0xFFF3F1FA)
-    val card get() = if (dark) Color(0xFF171722) else Color.White
-    val nav get() = if (dark) Color(0xFF161622) else Color.White
-    val fg get() = if (dark) Color.White else Color(0xFF111114)
-    val dim get() = if (dark) Color.White.copy(alpha = .6f) else Color.Black.copy(alpha = .55f)
+    var theme by mutableStateOf(Themes.list[0])
+    var accentOverride by mutableStateOf<Color?>(null)
+    val dark get() = theme.dark
+    val bg get() = theme.bg
+    val card get() = theme.card
+    val nav get() = theme.nav
+    val fg get() = theme.fg
+    val dim get() = theme.fg.copy(alpha = if (theme.dark) .6f else .55f)
+    val accent get() = accentOverride ?: theme.accent
+    val accent2 get() = accentOverride?.let { lerp(it, Color.White, .35f) } ?: theme.accent2
 }
 
 private val covers = object : LruCache<String, ImageBitmap>(48 * 1024) {
@@ -97,7 +101,7 @@ fun EqBars(active: Boolean, color: Color = Accent) {
     val a by t.animateFloat(.25f, 1f, infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse), label = "a")
     val b by t.animateFloat(.3f, 1f, infiniteRepeatable(tween(410, easing = LinearEasing), RepeatMode.Reverse), label = "b")
     val c by t.animateFloat(.2f, 1f, infiniteRepeatable(tween(640, easing = LinearEasing), RepeatMode.Reverse), label = "c")
-    val rest by animateFloatAsState(if (active) 1f else 0f, tween(300), label = "rest")
+    val rest by animateFloatAsState(if (active && Fx.use(Fx.bars)) 1f else 0f, tween(300), label = "rest")
     Row(Modifier.size(22.dp).padding(end = 2.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
         listOf(a, b, c).forEach { h -> Box(Modifier.width(4.dp).fillMaxHeight(.25f + (h - .25f) * rest).clip(RoundedCornerShape(2.dp)).background(color)) }
     }
@@ -179,7 +183,7 @@ fun AlbumCard(name: String, t: Track, modifier: Modifier, onClick: () -> Unit) {
 fun Modifier.bounce(onClick: () -> Unit): Modifier = composed {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    val s by animateFloatAsState(if (pressed) .95f else 1f, spring(dampingRatio = .5f, stiffness = 520f), label = "bounce")
+    val s by animateFloatAsState(if (pressed && Fx.use(Fx.bounce)) .95f else 1f, spring(dampingRatio = .5f, stiffness = 520f), label = "bounce")
     this.scale(s).clickable(src, LocalIndication.current, onClick = onClick)
 }
 
@@ -297,7 +301,7 @@ fun LibraryScreen(open: (Detail) -> Unit) {
         }
         if (show != null) {
             if (show.isEmpty()) Text(if (all.isEmpty()) "Add a music folder in Settings." else "Nothing here.", Modifier.padding(20.dp), color = Pal.dim)
-            LazyColumn { items(show.size) { i -> TrackRow(show[i], { Engine.play(show, i) }, modifier = Modifier.animateItem()) } }
+            LazyColumn { items(show.size) { i -> TrackRow(show[i], { Engine.play(show, i) }, modifier = if (Fx.use(Fx.list)) Modifier.animateItem() else Modifier) } }
         } else if (sec == 1) {
             val albums = remember(all) { all.groupBy { it.album }.toList().sortedBy { it.first.lowercase() } }
             LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 20.dp),
