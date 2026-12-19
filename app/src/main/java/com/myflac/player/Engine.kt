@@ -256,7 +256,7 @@ object Engine {
         prefs().edit().putString("lrcoff", m.toString()).apply()
     }
 
-    fun setLyricsSize(v: Float) { lyricsSize = v.coerceIn(0.8f, 1.6f); prefs().edit().putFloat("lrcSize", lyricsSize).apply() }
+    fun changeLyricsSize(v: Float) { lyricsSize = v.coerceIn(0.8f, 1.6f); prefs().edit().putFloat("lrcSize", lyricsSize).apply() }
 
     /** Forget the lyrics you chose for this song and go back to the automatic ones. */
     fun resetLyrics(t: Track) {
@@ -396,7 +396,7 @@ object Engine {
     var speed by mutableStateOf(1f)
 
     /** Tempo change with pitch kept. Direct USB does it in our own path, Android output through ExoPlayer. */
-    fun setSpeed(s: Float) {
+    fun changeSpeed(s: Float) {
         speed = s.coerceIn(0.5f, 2f)
         if (::player.isInitialized) player.playbackParameters = PlaybackParameters(speed, 1f)
     }

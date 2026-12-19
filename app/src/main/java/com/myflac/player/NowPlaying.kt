@@ -210,8 +210,8 @@ fun LyricsView(t: Track, rawPos: Long) {
             TextButton({ pick.launch(arrayOf("*/*")) }) { Text("Change file", fontSize = 12.sp) }
             TextButton({ text = raw ?: ""; paste = true }) { Text("Type / paste", fontSize = 12.sp) }
             TextButton({ Engine.resetLyrics(t) }) { Text("Automatic", fontSize = 12.sp) }
-            TextButton({ Engine.setLyricsSize(Engine.lyricsSize - 0.1f) }) { Text("A-", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-            TextButton({ Engine.setLyricsSize(Engine.lyricsSize + 0.1f) }) { Text("A+", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+            TextButton({ Engine.changeLyricsSize(Engine.lyricsSize - 0.1f) }) { Text("A-", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+            TextButton({ Engine.changeLyricsSize(Engine.lyricsSize + 0.1f) }) { Text("A+", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
             if (synced) {
                 TextButton({ Engine.setLyricsOffset(t, Engine.lyricsOffset - 500) }) { Text("-0.5 s", fontSize = 12.sp) }
                 Text("%+.1f s".format(Engine.lyricsOffset / 1000.0), color = Accent, fontSize = 12.sp)
@@ -307,15 +307,15 @@ fun SpeedDialog(close: () -> Unit) {
         text = {
             Column {
                 Text(speedText(Engine.speed), color = Accent, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                Slider(Engine.speed, { Engine.setSpeed((it * 20).roundToInt() / 20f) }, valueRange = 0.5f..2f, steps = 29)
+                Slider(Engine.speed, { Engine.changeSpeed((it * 20).roundToInt() / 20f) }, valueRange = 0.5f..2f, steps = 29)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { s -> FilterChip(Engine.speed == s, { Engine.setSpeed(s) }, { Text(if (s == 1f) "1×" else "$s×".replace(".0×", "×")) }) }
+                    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { s -> FilterChip(Engine.speed == s, { Engine.changeSpeed(s) }, { Text(if (s == 1f) "1×" else "$s×".replace(".0×", "×")) }) }
                 }
                 Text("Pitch stays the same. In Direct USB this is processing, so output is not bit-perfect. On Android output only 16-bit files change speed.", color = Color.Gray, fontSize = 11.sp, lineHeight = 14.sp, modifier = Modifier.padding(top = 10.dp))
             }
         },
         confirmButton = { TextButton(close) { Text("Done") } },
-        dismissButton = { TextButton({ Engine.setSpeed(1f) }) { Text("Reset to 1×") } })
+        dismissButton = { TextButton({ Engine.changeSpeed(1f) }) { Text("Reset to 1×") } })
 }
 
 fun speedText(s: Float): String = if (s == s.toInt().toFloat()) "${s.toInt()}×" else "%.2f".format(s).trimEnd('0') + "×"
