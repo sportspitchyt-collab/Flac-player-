@@ -82,7 +82,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
             item { Row2(Icons.Rounded.Tune, "Equalizer and Sound", Sound.profileNames[Sound.profile] + if (Sound.dspActive) " (DSP on)" else "", { go("sound") }) }
             item { Row2(Icons.Rounded.GraphicEq, "Bass Enhancer", if (Bass.on) Bass.modeNames[Bass.mode] + " " + Bass.intensity + "%" else "Off", { go("bass") }) }
             item { Row2(Icons.Rounded.Palette, "Appearance", listOf("Dark", "Light", "Follow system")[Engine.themeMode], { go("appearance") }) }
-            item { Row2(Icons.Rounded.Info, "About", "FLAC Music Player 9.0", { go("about") }) }
+            item { Row2(Icons.Rounded.Info, "About", "FLAC Music Player 9.1", { go("about") }) }
         }
         "audio" -> Page("Audio Output", back) {
             item { Label("Mode") }
@@ -132,7 +132,7 @@ fun SettingsHost(page: String, go: (String) -> Unit, back: () -> Unit) {
                         Icon(Icons.Rounded.GraphicEq, null, Modifier.size(64.dp), tint = Color.White)
                     }
                     Text("FLAC Music Player", Modifier.padding(top = 18.dp), color = Pal.fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Version 9.0", color = Accent, modifier = Modifier.padding(top = 4.dp))
+                    Text("Version 9.1", color = Accent, modifier = Modifier.padding(top = 4.dp))
                     Text("Premium Local Music & Hi-Res Audio Player", Modifier.padding(top = 14.dp), color = Pal.dim, textAlign = TextAlign.Center)
                     Text("Developer / Builder", Modifier.padding(top = 28.dp), color = Pal.dim, fontSize = 12.sp)
                     Text("Muzaffar Shaik", color = Pal.fg, fontSize = 18.sp)
@@ -366,8 +366,11 @@ private fun DacPage(back: () -> Unit) {
         }
         item { Row2(Icons.Rounded.Usb, "Switch to the DAC automatically", "When a DAC is plugged in, pick it, ask for access and turn Direct USB on by itself", null) { Switch(Engine.autoDac, { Engine.changeAutoDac(it) }) } }
         item { Row2(Icons.Rounded.CheckCircle, "Direct driver status", Engine.directInfo ?: "Not streaming") }
-        item { Label("DAC volume (Direct USB)") }
+        item { Label(if (Usb.isOpen && !Usb.hwVolume) "DAC volume (digital, this DAC has no hardware control)" else "DAC volume (hardware)") }
         item { Slide("Volume", Engine.directVolume, 0f..1f, Usb.dbText(Engine.directVolume)) { Engine.changeDirectVolume(it) } }
+        item { Label("App volume (digital gain)") }
+        item { Slide("Gain", Engine.appGainDb, -40f..12f, "%+.1f dB".format(Engine.appGainDb)) { Engine.changeAppGain((it * 2).roundToInt() / 2f) } }
+        item { Note("Use the DAC volume first. If it is still too quiet with the DAC volume at the top, raise the app gain. Above 0 dB a limiter stops clipping. Any app gain other than 0 is processing, so output is not bit-perfect.") }
         item { Note("Works with USB Audio Class 1 and 2 DACs and dongles, in stereo, at the rates and bit depths each one reports. If a DAC cannot play a song's sample rate, that song plays through Android's output instead. DACs with no hardware volume get a digital level, which is processing and not bit-perfect. Asynchronous DACs use their feedback endpoint to stay in time. Only the Audiocular Spark has been tested on a real phone; other DACs are untested, so tell me if one misbehaves.") }
         if (Engine.notice.isNotEmpty()) item { Note(Engine.notice, Accent) }
     }

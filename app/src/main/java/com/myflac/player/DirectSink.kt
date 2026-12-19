@@ -61,11 +61,13 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
         if (direct && !ok) { Usb.close(); direct = false; Engine.postDirectInfo(null) }
         stretching = false
         if (ok) {
-            val err = Usb.open(ctx, inputFormat.sampleRate, needBits(e))
+            // Processed audio goes out in a 24 or 32-bit slot so it is not cut back to 16 bits
+            val processed = Sound.chain.active || Bass.on || Engine.rgMode != 0 || Engine.speed != 1f || Engine.appGainDb != 0f
+            val err = Usb.open(ctx, inputFormat.sampleRate, if (processed) maxOf(needBits(e), 24) else needBits(e))
             if (err == null) {
                 direct = true; fmt = inputFormat; enc = e; ch = inputFormat.channelCount; hz = inputFormat.sampleRate
                 havePts = false; written = 0; ended = false; ramp = 2048; dspVer = -1; dsp.off(); bassVer = -1; bass.off(); bass.prepare(hz); clips = 0
-                rgCur = 10.0.pow(Engine.rgNow / 20) * Usb.softGain()
+                rgCur = 10.0.pow(Engine.rgNow / 20) * Usb.softGain() * Engine.appGain
                 spd = 1.0; Native.stretchStart(hz)
                 Native.pause(!playing)
                 val bits = when (e) { C.ENCODING_PCM_16BIT -> "16-bit"; C.ENCODING_PCM_24BIT -> "24-bit"; C.ENCODING_PCM_32BIT -> "32-bit"; else -> "24-bit+" }
@@ -163,7 +165,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
                 var g = rgCur
                 if (ramp > 0) { g *= (2048 - ramp) / 2048.0; ramp-- }
                 d0 *= g; d1 *= g
-                if (dsp.active || bass.active) { bass.limit(d0, d1); d0 = bass.outL; d1 = bass.outR }
+                if (dsp.active || bass.active || rgTarget > 1.0) { bass.limit(d0, d1); d0 = bass.outL; d1 = bass.outR }
                 tmp[2 * i] = q(d0); tmp[2 * i + 1] = q(d1)
             } else { tmp[2 * i] = v0; tmp[2 * i + 1] = v1 }
         }
@@ -197,7 +199,7 @@ class DirectSink(private val ctx: Context, base: AudioSink) : ForwardingAudioSin
         if (dspVer != Sound.version) { dspVer = Sound.version; setupDsp() }
         if (bassVer != Bass.version) { bassVer = Bass.version; bass.setup(hz, Bass.chain) }
         if (reqSpeed.toDouble() != spd) changeSpeed(reqSpeed.toDouble())
-        val rgTarget = 10.0.pow(Engine.rgNow / 20) * Usb.softGain()
+        val rgTarget = 10.0.pow(Engine.rgNow / 20) * Usb.softGain() * Engine.appGain
         buffer.order(ByteOrder.LITTLE_ENDIAN)
         val bps = when (enc) { C.ENCODING_PCM_16BIT -> 2; C.ENCODING_PCM_24BIT -> 3; else -> 4 }
         val frameBytes = bps * ch

@@ -66,7 +66,10 @@ class MainActivity : ComponentActivity() {
         Engine.init(this)
         enableEdgeToEdge()
         volumeControlStream = AudioManager.STREAM_MUSIC
-        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS, android.Manifest.permission.BLUETOOTH_CONNECT), 1)
+        val ask = ArrayList<String>()
+        if (android.os.Build.VERSION.SDK_INT >= 33) ask.add(android.Manifest.permission.POST_NOTIFICATIONS)
+        if (android.os.Build.VERSION.SDK_INT >= 31) ask.add(android.Manifest.permission.BLUETOOTH_CONNECT)
+        if (ask.isNotEmpty()) requestPermissions(ask.toTypedArray(), 1)
         Engine.onIntent(intent)
         controller = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
         setContent {

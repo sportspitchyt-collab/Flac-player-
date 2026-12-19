@@ -193,6 +193,12 @@ fun Volume() {
             Modifier.weight(1f).padding(horizontal = 8.dp), colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White.copy(alpha = .8f)))
         if (direct) Text(Usb.dbText(Engine.directVolume), color = Color.White.copy(alpha = .6f), fontSize = 12.sp) else Icon(Icons.Rounded.VolumeUp, null, tint = Color.White.copy(alpha = .6f))
     }
+    if (direct) Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("App", color = Color.White.copy(alpha = .6f), fontSize = 12.sp, modifier = Modifier.width(34.dp))
+        Slider(Engine.appGainDb, { Engine.changeAppGain((it * 2).roundToInt() / 2f) }, Modifier.weight(1f).height(28.dp).padding(horizontal = 8.dp), valueRange = -40f..12f,
+            colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent))
+        Text("%+.1f dB".format(Engine.appGainDb), color = if (Engine.appGainDb > 0f) Color(0xFFFBBF24) else Color.White.copy(alpha = .6f), fontSize = 12.sp)
+    }
 }
 
 private val stamp = Regex("""\[(\d+):(\d+(?:[.:]\d+)?)]""")
@@ -209,7 +215,6 @@ fun LyricsView(t: Track, rawPos: Long) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             TextButton({ pick.launch(arrayOf("*/*")) }) { Text("Change file", fontSize = 12.sp) }
             TextButton({ text = raw ?: ""; paste = true }) { Text("Type / paste", fontSize = 12.sp) }
-            TextButton({ Engine.resetLyrics(t) }) { Text("Automatic", fontSize = 12.sp) }
             TextButton({ Engine.changeLyricsSize(Engine.lyricsSize - 0.1f) }) { Text("A-", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
             TextButton({ Engine.changeLyricsSize(Engine.lyricsSize + 0.1f) }) { Text("A+", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
             if (synced) {

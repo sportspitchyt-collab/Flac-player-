@@ -10,6 +10,8 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
+import android.os.Build
+import androidx.core.content.ContextCompat
 import android.media.audiofx.DynamicsProcessing
 import android.net.Uri
 import android.os.Handler
@@ -80,6 +82,7 @@ object Engine {
         themeMode = p.getInt("theme", 0)
         rgMode = p.getInt("rg", 0)
         lyricsSize = p.getFloat("lrcSize", 1f)
+        appGainDb = p.getFloat("again", 0f); appGain = 10.0.pow(appGainDb / 20.0)
         autoDac = p.getBoolean("autoDac", true)
         Usb.volume = directVolume
         Sound.init(app)
@@ -111,7 +114,7 @@ object Engine {
                 when (i.action) {
                     UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                         h.post { refreshOutputs() }
-                        val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
+                        val d = usbDev(i)
                         if (d != null && (Usb.isCurrent(d) || (directInfo != null && Usb.isAudio(d)))) {
                             if (player.isPlaying) player.pause()
                             Usb.close(); directInfo = null
@@ -120,7 +123,7 @@ object Engine {
                         }
                     }
                     UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                        val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
+                        val d = usbDev(i)
                         usbPresent = Usb.present(app)
                         if (d != null && Usb.isAudio(d)) onDacAttached(d)
                     }
@@ -128,8 +131,8 @@ object Engine {
                 }
             }
         }
-        app.registerReceiver(rx, usbFilter, Context.RECEIVER_EXPORTED)
-        app.registerReceiver(rx, IntentFilter("com.myflac.player.USB"), Context.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(app, rx, usbFilter, ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(app, rx, IntentFilter("com.myflac.player.USB"), ContextCompat.RECEIVER_NOT_EXPORTED)
         am.registerAudioDeviceCallback(object : android.media.AudioDeviceCallback() {
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { refreshOutputs(); route(current) }
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { refreshOutputs(); route(current) }
@@ -161,7 +164,7 @@ object Engine {
 
     fun onIntent(i: Intent?) {
         if (i?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
-        val d = i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
+        val d = usbDev(i)
         if (d != null && Usb.isAudio(d)) onDacAttached(d)
     }
 
@@ -286,8 +289,24 @@ object Engine {
         thread { try { val s = app.contentResolver.openInputStream(u)!!.use { String(it.readBytes()) }; h.post { if (current == t) { lyrics = s; lyricsFrom = "Chosen by you" } } } catch (_: Exception) {} }
     }
 
+    @Suppress("DEPRECATION")
+    private fun usbDev(i: Intent): android.hardware.usb.UsbDevice? =
+        if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
+        else i.getParcelableExtra(UsbManager.EXTRA_DEVICE) as? android.hardware.usb.UsbDevice
+
+    @androidx.annotation.RequiresApi(34)
+    private fun bitPerfectOutput(d: AudioDeviceInfo, t: Track): String {
+        val m = am.getSupportedMixerAttributes(d).firstOrNull {
+            it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+                it.format.sampleRate == t.rate && it.format.channelCount == t.channels &&
+                it.format.encoding == AudioFormat.ENCODING_PCM_16BIT
+        }
+        val ok = m != null && try { am.setPreferredMixerAttributes(media, d, m) } catch (_: Exception) { false }
+        return if (ok) { bpDevice = d; "Bit-perfect requested" } else "Android output, no bit-perfect match"
+    }
+
     private fun clearBitPerfect() {
-        bpDevice?.let { try { am.clearPreferredMixerAttributes(media, it) } catch (_: Exception) {} }
+        if (Build.VERSION.SDK_INT >= 34) bpDevice?.let { try { am.clearPreferredMixerAttributes(media, it) } catch (_: Exception) {} }
         bpDevice = null
     }
 
@@ -304,15 +323,7 @@ object Engine {
             processing() -> "Android output, DSP on"
             d == null -> "Android output, no USB DAC"
             t == null || t.bits != 16 || t.rate <= 0 -> "Android output"
-            else -> {
-                val m = am.getSupportedMixerAttributes(d).firstOrNull {
-                    it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
-                        it.format.sampleRate == t.rate && it.format.channelCount == t.channels &&
-                        it.format.encoding == AudioFormat.ENCODING_PCM_16BIT
-                }
-                val ok = m != null && try { am.setPreferredMixerAttributes(media, d, m) } catch (_: Exception) { false }
-                if (ok) { bpDevice = d; "Bit-perfect requested" } else "Android output, no bit-perfect match"
-            }
+            else -> if (Build.VERSION.SDK_INT >= 34) bitPerfectOutput(d, t) else "Android output"
         }
     }
 
@@ -329,7 +340,17 @@ object Engine {
         }
     }
 
-    private fun routed(): AudioDeviceInfo? = try { am.getAudioDevicesForAttributes(media).firstOrNull() } catch (_: Exception) { null }
+    private fun routed(): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT >= 33) return try { am.getAudioDevicesForAttributes(media).firstOrNull() } catch (_: Exception) { null }
+        // Older Android cannot say which output is in use, so guess by the usual priority
+        val all = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val order = listOf(
+            setOf(AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE),
+            setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
+            setOf(AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET),
+            setOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
+        return order.firstNotNullOfOrNull { ty -> all.firstOrNull { it.type in ty } } ?: all.firstOrNull()
+    }
 
     fun isBt(): Boolean = routed()?.type.let {
         it == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it == AudioDeviceInfo.TYPE_BLE_HEADSET || it == AudioDeviceInfo.TYPE_BLE_SPEAKER || it == AudioDeviceInfo.TYPE_BLE_BROADCAST
@@ -394,6 +415,13 @@ object Engine {
     fun setRg(m: Int) { rgMode = m; prefs().edit().putInt("rg", m).apply(); updateRg() }
 
     var speed by mutableStateOf(1f)
+    /** Digital gain on top of the DAC's own volume, -40 to +12 dB. Above 0 dB the limiter protects against clipping. */
+    var appGainDb by mutableStateOf(0f)
+    @Volatile var appGain = 1.0
+    fun changeAppGain(db: Float) {
+        appGainDb = db.coerceIn(-40f, 12f); appGain = 10.0.pow(appGainDb / 20.0)
+        prefs().edit().putFloat("again", appGainDb).apply()
+    }
 
     /** Tempo change with pitch kept. Direct USB does it in our own path, Android output through ExoPlayer. */
     fun changeSpeed(s: Float) {
@@ -401,7 +429,7 @@ object Engine {
         if (::player.isInitialized) player.playbackParameters = PlaybackParameters(speed, 1f)
     }
 
-    fun processing() = Sound.dspActive || Bass.running() || rgNowState != 0.0 || (directInfo != null && (DirectSink.stretching || Usb.softGain() != 1.0 || Usb.reduced))
+    fun processing() = Sound.dspActive || Bass.running() || rgNowState != 0.0 || (directInfo != null && (DirectSink.stretching || Usb.softGain() != 1.0 || Usb.reduced || appGainDb != 0f))
 
     fun setTheme(m: Int) { themeMode = m; prefs().edit().putInt("theme", m).apply() }
     fun releaseAll() { player.stop(); clearBitPerfect() }

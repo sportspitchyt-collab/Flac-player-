@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+  <usb-device class="1" subclass="2"/>
   <usb-device vendor-id="13058" product-id="13223"/>
 </resources>
