@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 108 108">
+<defs>
+<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="108" y2="108"><stop offset="0" stop-color="#1E1B4B"/><stop offset=".55" stop-color="#7C3AED"/><stop offset="1" stop-color="#EC4899"/></linearGradient>
+<radialGradient id="r" gradientUnits="userSpaceOnUse" cx="30" cy="26" r="70"><stop offset="0" stop-color="#fff" stop-opacity=".27"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="108" height="108" fill="url(#g)"/><rect width="108" height="108" fill="url(#r)"/>
+<circle cx="54" cy="54" r="31" fill="none" stroke="#fff" stroke-opacity=".2" stroke-width="2"/>
+<circle cx="54" cy="54" r="25" fill="none" stroke="#fff" stroke-opacity=".13" stroke-width="1.5"/>
+<g fill="#fff">
+<rect x="28.5" y="46" width="7" height="16" rx="3.5"/><rect x="39.5" y="37" width="7" height="34" rx="3.5"/><rect x="50.5" y="28" width="7" height="52" rx="3.5"/><rect x="61.5" y="39" width="7" height="30" rx="3.5"/><rect x="72.5" y="47" width="7" height="14" rx="3.5"/>
+</g>
+<circle cx="77" cy="31" r="3.2" fill="#FDE68A"/>
+</svg>
