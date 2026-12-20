@@ -24,7 +24,7 @@ object Library {
     private lateinit var app: Context
     private val h = Handler(Looper.getMainLooper())
     private var started = false
-    private val audioExt = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "aif", "aiff", "mp4")
+    private val audioExt = setOf("flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "aif", "aiff")
     var folders by mutableStateOf(listOf<MusicFolder>())
     var all by mutableStateOf(listOf<Track>())
     var tracks by mutableStateOf(listOf<Track>())
@@ -178,7 +178,7 @@ object Library {
     fun changeAutoScan(v: Boolean) { autoScan = v; prefs().edit().putBoolean("autoScan", v).apply() }
 
     private fun assign(list: List<Track>) {
-        val sorted = list.sortedBy { it.title.lowercase() }
+        val sorted = list.filter { it.ext != "mp4" }.sortedBy { it.title.lowercase() }
         all = sorted
         val seen = HashSet<String>(); val out = ArrayList<Track>(); var d = 0
         val shown = sorted.filter { t -> !((skipRec && isNoise(t)) || (skipShort && t.durationMs in 1 until minSeconds * 1000L)) }
@@ -243,7 +243,9 @@ object Library {
                         if (ext !in audioExt) continue
                         val c = cache[d.id]
                         val lrcUri = lrc[d.id.substringBeforeLast('.')]?.let { if (isFile) Uri.fromFile(File(it)).toString() else DocumentsContract.buildDocumentUriUsingTree(tree, it).toString() }
-                        found.add(if (c != null && c.modified == d.mod && c.size == d.size && c.folder == f.uri) c.copy(lrc = lrcUri) else readTrack(tree, f.uri, d, ext, lrcUri, c?.added ?: now))
+                        val tr = if (c != null && c.modified == d.mod && c.size == d.size && c.folder == f.uri) c.copy(lrc = lrcUri) else readTrack(tree, f.uri, d, ext, lrcUri, c?.added ?: now)
+                        if (tr == null) continue   // a video file, not music
+                        found.add(tr)
                         n++
                         if (n % 15 == 0) h.post { progress = "${f.name}\n$n files" }
                     }
@@ -268,7 +270,7 @@ object Library {
 
     private fun num(s: String?) = s?.substringBefore('/')?.trim()?.toIntOrNull() ?: 0
 
-    private fun readTrack(tree: Uri, folder: String, d: DocFile, ext: String, lrc: String?, added: Long): Track {
+    private fun readTrack(tree: Uri, folder: String, d: DocFile, ext: String, lrc: String?, added: Long): Track? {
         val u = if (tree.scheme == "file") Uri.fromFile(File(d.id)) else DocumentsContract.buildDocumentUriUsingTree(tree, d.id)
         var title = d.name.substringBeforeLast('.'); var artist = ""; var album = ""; var genre = ""; var composer = ""
         var no = 0; var disc = 0; var year = 0; var dur = 0L; var rate = 0; var bits = 0; var ch = 2; var br = 0
@@ -287,6 +289,7 @@ object Library {
             val r = MediaMetadataRetriever()
             try {
                 r.setDataSource(app, u)
+                if (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes") return null
                 r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let { title = it }
                 artist = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: ""
                 album = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM) ?: ""

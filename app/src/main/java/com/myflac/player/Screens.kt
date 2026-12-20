@@ -229,7 +229,7 @@ fun DetailScreen(d: Detail, back: () -> Unit) {
 }
 
 @Composable
-fun Home(open: (Detail) -> Unit, settings: () -> Unit, addMusic: () -> Unit) {
+fun Home(open: (Detail) -> Unit, settings: () -> Unit, addMusic: () -> Unit, dacSettings: () -> Unit = {}) {
     val t = Library.tracks
     val recent = Library.history.mapNotNull { Library.byId[it] }.take(15)
     val added = remember(t) { t.sortedByDescending { it.added }.take(15) }
@@ -237,6 +237,7 @@ fun Home(open: (Detail) -> Unit, settings: () -> Unit, addMusic: () -> Unit) {
     val favs = t.filter { it.id in Library.favs }
     LazyColumn(Modifier.fillMaxSize()) {
         item { Title("Listen now") { IconButton(settings) { Icon(Icons.Rounded.Settings, "Settings", tint = Pal.fg) } } }
+        if (Engine.usbPresent) item { OutputCard(dacSettings) }
         if (t.isEmpty()) item {
             Column(Modifier.padding(20.dp)) {
                 Text(if (Library.scanning) "Reading your music...\n" + Library.progress else "No music yet. Add a folder to get started.", color = Pal.dim)
@@ -355,4 +356,32 @@ fun PlaylistsScreen(open: (Detail) -> Unit) {
         text = { OutlinedTextField(newName, { newName = it }, singleLine = true, placeholder = { Text("Name") }) },
         confirmButton = { TextButton({ if (Library.createPlaylist(newName)) { newName = ""; creating = false } }) { Text("Create") } },
         dismissButton = { TextButton({ creating = false }) { Text("Cancel") } })
+}
+
+/** Shown on Home while a USB DAC is plugged in: pick Android output or the DAC and set the DAC volume. */
+@Composable
+fun OutputCard(more: () -> Unit) {
+    val c = LocalContext.current
+    val name = remember(Engine.usbPresent) { Usb.find(c)?.productName ?: "USB DAC" }
+    val direct = Engine.directWanted
+    Column(Modifier.padding(20.dp, 6.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Pal.card).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Usb, null, tint = Accent)
+            Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                Text(name, color = Pal.fg, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Engine.directInfo ?: if (direct) "Direct USB starts with the next song" else "Playing through Android audio", color = Pal.dim, fontSize = 12.sp, maxLines = 2)
+            }
+            TextButton(more) { Text("DAC settings") }
+        }
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!direct, { Engine.setDirect(false) }, { Text("Android output") })
+            FilterChip(direct, { Engine.setDirect(true) }, { Text("DAC (Direct USB)") })
+        }
+        if (direct && Engine.directInfo != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.VolumeUp, null, tint = Pal.dim, modifier = Modifier.size(20.dp))
+            Slider(Engine.directVolume, { Engine.changeDirectVolume(it) }, Modifier.weight(1f).padding(horizontal = 8.dp))
+            Text(Usb.dbText(Engine.directVolume), color = Pal.dim, fontSize = 12.sp)
+        }
+        if (Engine.notice.isNotEmpty()) Text(Engine.notice, color = Accent, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+    }
 }

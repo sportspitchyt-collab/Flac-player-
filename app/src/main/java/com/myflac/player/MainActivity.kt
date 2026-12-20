@@ -104,9 +104,10 @@ fun App() {
     val c = LocalContext.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u -> if (u != null) Library.addFolder(u) }
     var battAsk by remember { mutableStateOf(!batteryFree(c) && !c.getSharedPreferences("p", 0).getBoolean("battAsked", false)) }
+    LaunchedEffect(battAsk) { if (battAsk) c.getSharedPreferences("p", 0).edit().putBoolean("battAsked", true).apply() }
     if (battAsk) AlertDialog({ battAsk = false; c.getSharedPreferences("p", 0).edit().putBoolean("battAsked", true).apply() },
         title = { Text("Keep music playing in the background") },
-        text = { Text("Your phone may stop the player when the screen is off, which causes gaps or stops the song. Allow the app to run without battery restrictions.") },
+        text = { Text("Your phone may stop the music when the screen is off. Tap Allow, then allow it on the next screen. This is asked only once.") },
         confirmButton = { TextButton({ battAsk = false; c.getSharedPreferences("p", 0).edit().putBoolean("battAsked", true).apply(); askBatteryFree(c) }) { Text("Allow") } },
         dismissButton = { TextButton({ battAsk = false; c.getSharedPreferences("p", 0).edit().putBoolean("battAsked", true).apply() }) { Text("Not now") } })
     val crashFile = remember { java.io.File(c.filesDir, "crash.txt") }
@@ -132,11 +133,12 @@ fun App() {
                 AnimatedContent(tab to (d?.title), transitionSpec = {
                     val dir = if (targetState.first >= initialState.first) 1 else -1
                     if (!Fx.use(Fx.pages)) EnterTransition.None togetherWith ExitTransition.None
-                    else (fadeIn(tween(Fx.ms(280))) + slideInHorizontally(spring(dampingRatio = .9f, stiffness = 380f * Fx.speed)) { dir * it / 6 }) togetherWith (fadeOut(tween(Fx.ms(140))) + slideOutHorizontally(tween(Fx.ms(220))) { -dir * it / 10 })
+                    else if (Fx.style == 2) fadeIn(tween(Fx.ms(260))) togetherWith fadeOut(tween(Fx.ms(160)))
+                    else (fadeIn(tween(Fx.ms(280))) + slideInHorizontally(Fx.spec<IntOffset>()) { dir * it / 6 }) togetherWith (fadeOut(tween(Fx.ms(140))) + slideOutHorizontally(tween(Fx.ms(220))) { -dir * it / 10 })
                 }, label = "page") { (t, _) ->
                     if (d != null) DetailScreen(d) { detail = null }
                     else when (t) {
-                        0 -> Home({ detail = it }, { page = "settings"; pageBack = "" }, { pick.launch(null) })
+                        0 -> Home({ detail = it }, { page = "settings"; pageBack = "" }, { pick.launch(null) }, { page = "dac"; pageBack = "" })
                         1 -> LibraryScreen { detail = it }
                         else -> PlaylistsScreen { detail = it }
                     }
@@ -154,10 +156,10 @@ fun App() {
             }
             }
         }
-        AnimatedVisibility(open && Engine.current != null, enter = slideInVertically(spring(dampingRatio = .85f, stiffness = 320f)) { it }, exit = slideOutVertically(tween(300)) { it }) {
+        AnimatedVisibility(open && Engine.current != null, enter = Fx.overlayIn(true), exit = Fx.overlayOut(true)) {
             NowPlaying({ open = false }, { page = "sound"; pageBack = "" })
         }
-        AnimatedVisibility(page != "", enter = slideInHorizontally { it } + fadeIn(), exit = slideOutHorizontally { it } + fadeOut()) {
+        AnimatedVisibility(page != "", enter = Fx.overlayIn(false), exit = Fx.overlayOut(false)) {
             SettingsHost(page.ifEmpty { "settings" }, { p -> pageBack = page; page = p }, { page = pageBack; pageBack = "" })
         }
     }
@@ -168,14 +170,11 @@ private fun Toast_(c: Context, s: String) = android.widget.Toast.makeText(c, s, 
 fun batteryFree(c: Context) = try { c.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName) } catch (_: Exception) { false }
 
 fun askBatteryFree(c: Context) {
-    val oem = android.os.Build.MANUFACTURER.lowercase() in setOf("oneplus", "oppo", "realme")
-    // OnePlus, Oppo and Realme phones skip the quick question and open app info, so go to the list where "Don't optimize" can be set
-    if (!oem) try { c.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + c.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return } catch (_: Exception) {}
+    try { c.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + c.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return } catch (_: Exception) {}
     openBatteryList(c)
 }
 
 fun openBatteryList(c: Context) {
-    android.widget.Toast.makeText(c, "Open All apps, pick My FLAC, choose Don't optimize", android.widget.Toast.LENGTH_LONG).show()
     try { c.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { openAppSettings(c) }
 }
 

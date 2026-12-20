@@ -2,7 +2,9 @@ package com.myflac.player
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -29,6 +31,15 @@ object Themes {
         ThemeDef("mocha", "Mocha", true, Color(0xFF14100E), Color(0xFF241C18), Color(0xFF201915), dk, Color(0xFFD6A36B), Color(0xFFF59E9E)),
         ThemeDef("rose", "Rose Light", false, Color(0xFFFFF1F4), Color.White, Color.White, Color(0xFF2A1018), Color(0xFFE11D48), Color(0xFFFB7185)),
         ThemeDef("sand", "Sand Light", false, Color(0xFFFAF5EA), Color.White, Color.White, Color(0xFF241C0E), Color(0xFFB7791F), Color(0xFFF59E0B)),
+        ThemeDef("crimson", "Crimson", true, Color(0xFF140608), Color(0xFF241012), Color(0xFF1F0E10), dk, Color(0xFFEF4444), Color(0xFFF97316)),
+        ThemeDef("neon", "Neon Night", true, Color(0xFF08060F), Color(0xFF14101F), Color(0xFF110D1B), dk, Color(0xFF00E5FF), Color(0xFFFF2E93)),
+        ThemeDef("graphite", "Graphite", true, Color(0xFF121212), Color(0xFF1E1E1E), Color(0xFF1A1A1A), dk, Color(0xFFA1A1AA), Color(0xFF71717A)),
+        ThemeDef("aurora", "Aurora", true, Color(0xFF071A1A), Color(0xFF0F2A2A), Color(0xFF0C2424), dk, Color(0xFF5EEAD4), Color(0xFFA78BFA)),
+        ThemeDef("plum", "Plum", true, Color(0xFF150A1E), Color(0xFF25132F), Color(0xFF200F29), dk, Color(0xFFC084FC), Color(0xFFF0ABFC)),
+        ThemeDef("lavender", "Lavender Light", false, Color(0xFFF5F0FF), Color.White, Color.White, Color(0xFF1B1030), Color(0xFF8B5CF6), Color(0xFFA78BFA)),
+        ThemeDef("sky", "Sky Light", false, Color(0xFFEEF6FF), Color.White, Color.White, Color(0xFF0B1B2E), Color(0xFF0284C7), Color(0xFF38BDF8)),
+        ThemeDef("peach", "Peach Light", false, Color(0xFFFFF4EC), Color.White, Color.White, Color(0xFF2B1608), Color(0xFFF97316), Color(0xFFFB7185)),
+        ThemeDef("paper", "Paper", false, Color(0xFFF7F7F5), Color.White, Color.White, Color(0xFF111111), Color(0xFF111827), Color(0xFF6B7280)),
         ThemeDef("mint", "Mint Light", false, Color(0xFFEFF8F4), Color.White, Color.White, Color(0xFF0E1F18), Color(0xFF059669), Color(0xFF22D3EE))
     )
     val accents = listOf(0xFF9B6BFF, 0xFF38BDF8, 0xFF34D399, 0xFFFB923C, 0xFFF43F5E, 0xFFFACC15, 0xFFEC4899, 0xFF22D3EE)
@@ -46,19 +57,35 @@ object Fx {
     var list by mutableStateOf(true)
     var art by mutableStateOf(true)
     var bars by mutableStateOf(true)
+    /** 0 smooth, 1 springy, 2 fade only */
+    var style by mutableStateOf(1)
     private var sp: SharedPreferences? = null
 
     fun init(c: Context) {
         val p = c.getSharedPreferences("fx", 0); sp = p
         on = p.getBoolean("on", true); speed = p.getFloat("speed", 1f).coerceIn(.5f, 2f)
         flow = p.getBoolean("flow", true); pages = p.getBoolean("pages", true); bounce = p.getBoolean("bounce", true)
-        list = p.getBoolean("list", true); art = p.getBoolean("art", true); bars = p.getBoolean("bars", true)
+        style = p.getInt("style", 1); list = p.getBoolean("list", true); art = p.getBoolean("art", true); bars = p.getBoolean("bars", true)
     }
     fun use(flag: Boolean) = on && flag
     fun ms(base: Int) = (base / speed).toInt().coerceAtLeast(1)
     fun putFlag(k: String, v: Boolean) {
         when (k) { "on" -> on = v; "flow" -> flow = v; "pages" -> pages = v; "bounce" -> bounce = v; "list" -> list = v; "art" -> art = v; "bars" -> bars = v }
         sp?.edit()?.putBoolean(k, v)?.apply()
+    }
+    fun putStyle(v: Int) { style = v; sp?.edit()?.putInt("style", v)?.apply() }
+    fun <T> spec(): FiniteAnimationSpec<T> = if (style == 1) spring(dampingRatio = .82f, stiffness = 320f * speed) else tween(ms(340), easing = FastOutSlowInEasing)
+    fun overlayIn(vertical: Boolean): EnterTransition = when {
+        !use(pages) -> EnterTransition.None
+        style == 2 -> fadeIn(tween(ms(260)))
+        vertical -> slideInVertically(spec<IntOffset>()) { it } + fadeIn(tween(ms(200)))
+        else -> slideInHorizontally(spec<IntOffset>()) { it } + fadeIn(tween(ms(200)))
+    }
+    fun overlayOut(vertical: Boolean): ExitTransition = when {
+        !use(pages) -> ExitTransition.None
+        style == 2 -> fadeOut(tween(ms(220)))
+        vertical -> slideOutVertically(tween(ms(300))) { it } + fadeOut(tween(ms(220)))
+        else -> slideOutHorizontally(tween(ms(300))) { it } + fadeOut(tween(ms(220)))
     }
     fun putSpeed(v: Float) { speed = v.coerceIn(.5f, 2f); sp?.edit()?.putFloat("speed", speed)?.apply() }
 }

@@ -136,17 +136,19 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
             Slider(drag ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f, { drag = it },
                 onValueChangeFinished = { drag?.let { Engine.player.seekTo((it * dur).toLong()) }; drag = null },
                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White))
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Text(time(pos), color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
-                Text(speedText(Engine.speed),
-                    Modifier.clip(RoundedCornerShape(50)).background(if (Engine.speed == 1f) Color.White.copy(alpha = .1f) else Accent.copy(alpha = .3f)).clickable { speedDlg = true }.padding(12.dp, 4.dp),
-                    color = if (Engine.speed == 1f) Color.White.copy(alpha = .8f) else Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text("-" + time(((dur - pos) / Engine.speed).toLong()), color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f), Alignment.CenterStart) { Text(time(pos), color = Color.White.copy(alpha = .6f), fontSize = 12.sp) }
+                Box(Modifier.weight(1f), Alignment.Center) {
+                    Text(speedText(Engine.speed),
+                        Modifier.clip(RoundedCornerShape(50)).background(if (Engine.speed == 1f) Color.White.copy(alpha = .1f) else Accent.copy(alpha = .3f)).clickable { speedDlg = true }.padding(12.dp, 4.dp),
+                        color = if (Engine.speed == 1f) Color.White.copy(alpha = .8f) else Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Box(Modifier.weight(1f), Alignment.CenterEnd) { Text("-" + time(((dur - pos) / Engine.speed).toLong()), color = Color.White.copy(alpha = .6f), fontSize = 12.sp) }
             }
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                 IconButton({ Engine.shuffle = !Engine.shuffle; Engine.player.shuffleModeEnabled = Engine.shuffle }) { Icon(Icons.Rounded.Shuffle, "Shuffle", tint = if (Engine.shuffle) Accent else Color.White.copy(alpha = .6f)) }
                 IconButton({ Engine.player.seekToPrevious() }, Modifier.size(56.dp)) { Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(44.dp), tint = Color.White) }
-                IconButton({ toggle() }, Modifier.size(72.dp)) { AnimatedContent(Engine.playing, transitionSpec = { (fadeIn(tween(180)) + scaleIn(initialScale = .6f)) togetherWith (fadeOut(tween(120)) + scaleOut(targetScale = .6f)) }, label = "pp") { p -> Icon(if (p) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", Modifier.size(62.dp), tint = Color.White) } }
+                IconButton({ toggle() }, Modifier.size(72.dp)) { AnimatedContent(Engine.playing, transitionSpec = { (fadeIn(tween(Fx.ms(180))) + scaleIn(initialScale = .6f)) togetherWith (fadeOut(tween(Fx.ms(120))) + scaleOut(targetScale = .6f)) }, label = "pp") { p -> Icon(if (p) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", Modifier.size(62.dp), tint = Color.White) } }
                 IconButton({ Engine.player.seekToNext() }, Modifier.size(56.dp)) { Icon(Icons.Rounded.SkipNext, "Next", Modifier.size(44.dp), tint = Color.White) }
                 IconButton({ Engine.repeatMode = (Engine.repeatMode + 2) % 3; Engine.player.repeatMode = Engine.repeatMode }) {
                     Icon(if (Engine.repeatMode == Player_REPEAT_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", tint = if (Engine.repeatMode != 0) Accent else Color.White.copy(alpha = .6f)) }
