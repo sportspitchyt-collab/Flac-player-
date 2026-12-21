@@ -48,7 +48,7 @@ private fun Row2(icon: ImageVector, title: String, sub: String = "", onClick: ((
         colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
 
 @Composable
-private fun Page(title: String, back: () -> Unit, content: LazyListScope.() -> Unit) = Column(Modifier.fillMaxSize().background(Pal.bg).statusBarsPadding()) {
+private fun Page(title: String, back: () -> Unit, content: LazyListScope.() -> Unit) = Column(Modifier.fillMaxSize().background(Pal.bg).flowBackground().statusBarsPadding()) {
     Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(back) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Accent) }
         Text(title, color = Pal.fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
@@ -225,7 +225,7 @@ private fun FoldersPage(back: () -> Unit) {
         if (Library.scanning) item { Note("Scanning...\n" + Library.progress, Accent) }
         if (Library.folders.isEmpty()) item { Note("No folders yet.") }
         items(Library.folders) { f ->
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).clip(RoundedCornerShape(14.dp)).background(Pal.card).padding(14.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).clip(RoundedCornerShape(14.dp)).background(Pal.card).glassEdge(RoundedCornerShape(14.dp)).padding(14.dp)) {
                 Text(f.name, color = Pal.fg, fontWeight = FontWeight.Bold)
                 Text(if (f.error != null) f.error else "${f.count} audio files", color = if (f.error != null) Color(0xFFF87171) else Pal.dim, fontSize = 13.sp)
                 Row {

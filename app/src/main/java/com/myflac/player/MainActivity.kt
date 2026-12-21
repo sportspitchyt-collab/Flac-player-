@@ -145,7 +145,7 @@ fun App() {
                 }
             }
             AnimatedVisibility(Engine.current != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) { MiniPlayer { open = true } }
-            Box(Modifier.navigationBarsPadding().padding(14.dp, 4.dp, 14.dp, 10.dp).shadow(14.dp, RoundedCornerShape(30.dp)).clip(RoundedCornerShape(30.dp)).background(Pal.nav)) {
+            Box(Modifier.navigationBarsPadding().padding(14.dp, 4.dp, 14.dp, 10.dp).shadow(14.dp, RoundedCornerShape(30.dp)).clip(RoundedCornerShape(30.dp)).background(Pal.nav).glassEdge(RoundedCornerShape(30.dp))) {
             NavigationBar(containerColor = Color.Transparent, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0), modifier = Modifier.height(66.dp)) {
                 tabs.forEachIndexed { i, (name, icon) ->
                     NavigationBarItem(i == 3 && open || (i < 3 && tab == i && !open), {

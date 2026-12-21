@@ -25,7 +25,7 @@ int fake_ioctl(int fd, unsigned long req, void *arg);
 #define IOCTL ioctl
 #endif
 
-#define NURB 48
+#define NURB 64
 #define MAXPK 16
 
 struct slot { struct usbdevfs_urb *urb; int real; int gen; int busy; int fb; };
@@ -157,7 +157,7 @@ int us_start(int fd, int rate, int ep, int pps, int sub, int fbep) {
     maxf = (int)(((int64_t)rate * 1002 / 1000 + pps - 1) / pps) + 1;
     nominal = ((int64_t)rate << 16) / pps; fbv = nominal;
     stopping = failed = 0; paused = 1; acc = 0; under = 0; isoerr = 0; primed = 0; loopDone = 0; underEv = isoEv = underState = isoState = maxGapMs = 0; lastEvMs = -1; lastReap = 0; flushT = nowms();
-    cap = rate / 3; ring = malloc((size_t)cap * 8);
+    cap = rate; ring = malloc((size_t)cap * 8);
     head = count = inflight = 0; played = 0; gen++;
     for (int i = 0; i < NURB; i++) {
         struct usbdevfs_urb *u = calloc(1, sizeof *u + MAXPK * sizeof(struct usbdevfs_iso_packet_desc));

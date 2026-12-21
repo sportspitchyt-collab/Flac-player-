@@ -6,6 +6,8 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.*
+import androidx.compose.foundation.border
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
@@ -15,7 +17,7 @@ import androidx.compose.ui.graphics.Color
 import kotlin.math.cos
 import kotlin.math.sin
 
-class ThemeDef(val id: String, val name: String, val dark: Boolean, val bg: Color, val card: Color, val nav: Color, val fg: Color, val accent: Color, val accent2: Color)
+class ThemeDef(val id: String, val name: String, val dark: Boolean, val bg: Color, val card: Color, val nav: Color, val fg: Color, val accent: Color, val accent2: Color, val glass: Boolean = false)
 
 object Themes {
     private val dk = Color.White
@@ -23,6 +25,8 @@ object Themes {
     val list = listOf(
         ThemeDef("midnight", "Midnight", true, Color(0xFF0A0A12), Color(0xFF171722), Color(0xFF161622), dk, Color(0xFF9B6BFF), Color(0xFFF472B6)),
         ThemeDef("daylight", "Daylight", false, Color(0xFFF3F1FA), Color.White, Color.White, Color(0xFF111114), Color(0xFF7C4DFF), Color(0xFFEC4899)),
+        ThemeDef("glassdark", "Liquid Glass", true, Color(0xFF070B1F), Color.White.copy(alpha = .12f), Color.White.copy(alpha = .14f), Color.White, Color(0xFF5AA9FF), Color(0xFFFF6BB5), true),
+        ThemeDef("glasslight", "Liquid Glass Light", false, Color(0xFFDCE8FF), Color.White.copy(alpha = .55f), Color.White.copy(alpha = .62f), Color(0xFF0B1630), Color(0xFF0A84FF), Color(0xFFFF5FA2), true),
         ThemeDef("amoled", "AMOLED Black", true, Color(0xFF000000), Color(0xFF101012), Color(0xFF0B0B0D), dk, Color(0xFF22D3EE), Color(0xFF6366F1)),
         ThemeDef("ocean", "Ocean", true, Color(0xFF06121C), Color(0xFF0E2233), Color(0xFF0C1E2E), dk, Color(0xFF38BDF8), Color(0xFF2DD4BF)),
         ThemeDef("sunset", "Sunset", true, Color(0xFF1A0B0B), Color(0xFF2A1414), Color(0xFF241010), dk, Color(0xFFFB923C), Color(0xFFF43F5E)),
@@ -90,21 +94,29 @@ object Fx {
     fun putSpeed(v: Float) { speed = v.coerceIn(.5f, 2f); sp?.edit()?.putFloat("speed", speed)?.apply() }
 }
 
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.glow(a: Float) {
+    val w = size.width; val h = size.height
+    val glass = Pal.theme.glass
+    val al = if (glass) (if (Pal.dark) .72f else .55f) else if (Pal.dark) .27f else .15f
+    val third = if (glass) (if (Pal.dark) Color(0xFF7CE7FF) else Color(0xFFA78BFA)) else Pal.accent
+    fun blob(cx: Float, cy: Float, r: Float, c: Color, k: Float) =
+        drawCircle(Brush.radialGradient(listOf(c.copy(alpha = al * k), Color.Transparent), center = Offset(cx, cy), radius = r), radius = r, center = Offset(cx, cy))
+    blob(w * (.25f + .22f * sin(a)), h * (.10f + .07f * cos(a * 1.3f)), w * .95f, Pal.accent, 1f)
+    blob(w * (.82f + .16f * cos(a * .8f)), h * (.28f + .10f * sin(a * 1.1f)), w * .85f, Pal.accent2, .8f)
+    blob(w * (.5f + .32f * sin(a * .6f + 1f)), h * (.68f + .08f * cos(a * .9f)), w * .9f, third, if (glass) .8f else .5f)
+}
+
+/** Frosted-glass edge: a thin bright rim that is brighter at the top left, only on glass themes. */
+fun Modifier.glassEdge(shape: androidx.compose.ui.graphics.Shape): Modifier =
+    if (Pal.theme.glass) this.border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = if (Pal.dark) .55f else .95f), Color.White.copy(alpha = .08f), Color.White.copy(alpha = if (Pal.dark) .3f else .7f))), shape) else this
+
 /** The page background: slow drifting colour glows in the theme's accent colours, or a still glow when flow is off. */
 fun Modifier.flowBackground(): Modifier = composed {
     if (!Fx.use(Fx.flow)) {
-        drawBehind { drawRect(Brush.verticalGradient(listOf(Pal.accent.copy(alpha = if (Pal.dark) .24f else .12f), Color.Transparent), endY = size.height * .42f)) }
+        drawBehind { if (Pal.theme.glass) glow(.6f) else drawRect(Brush.verticalGradient(listOf(Pal.accent.copy(alpha = if (Pal.dark) .24f else .12f), Color.Transparent), endY = size.height * .42f)) }
     } else {
         val t = rememberInfiniteTransition(label = "flow")
         val a by t.animateFloat(0f, 6.2832f, infiniteRepeatable(tween(Fx.ms(28000), easing = LinearEasing)), label = "a")
-        drawBehind {
-            val w = size.width; val h = size.height
-            val al = if (Pal.dark) .27f else .15f
-            fun blob(cx: Float, cy: Float, r: Float, c: Color, k: Float) =
-                drawCircle(Brush.radialGradient(listOf(c.copy(alpha = al * k), Color.Transparent), center = Offset(cx, cy), radius = r), radius = r, center = Offset(cx, cy))
-            blob(w * (.25f + .22f * sin(a)), h * (.10f + .07f * cos(a * 1.3f)), w * .95f, Pal.accent, 1f)
-            blob(w * (.82f + .16f * cos(a * .8f)), h * (.28f + .10f * sin(a * 1.1f)), w * .85f, Pal.accent2, .8f)
-            blob(w * (.5f + .32f * sin(a * .6f + 1f)), h * (.68f + .08f * cos(a * .9f)), w * .9f, Pal.accent, .5f)
-        }
+        drawBehind { glow(a) }
     }
 }

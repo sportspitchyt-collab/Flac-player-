@@ -364,7 +364,7 @@ fun OutputCard(more: () -> Unit) {
     val c = LocalContext.current
     val name = remember(Engine.usbPresent) { Usb.find(c)?.productName ?: "USB DAC" }
     val direct = Engine.directWanted
-    Column(Modifier.padding(20.dp, 6.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Pal.card).padding(16.dp)) {
+    Column(Modifier.padding(20.dp, 6.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Pal.card).glassEdge(RoundedCornerShape(20.dp)).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Usb, null, tint = Accent)
             Column(Modifier.padding(start = 12.dp).weight(1f)) {

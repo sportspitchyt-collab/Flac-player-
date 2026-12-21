@@ -199,6 +199,7 @@ object Library {
         val targets = folders.filter { only == null || it.uri == only }
         val order = folders.map { it.uri }
         thread {
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LOWEST) } catch (_: Throwable) {}
             val kept = all.filter { only != null && it.folder != only }
             val found = ArrayList<Track>()
             val status = HashMap<String, Pair<Int, String?>>()
@@ -243,7 +244,7 @@ object Library {
                         if (ext !in audioExt) continue
                         val c = cache[d.id]
                         val lrcUri = lrc[d.id.substringBeforeLast('.')]?.let { if (isFile) Uri.fromFile(File(it)).toString() else DocumentsContract.buildDocumentUriUsingTree(tree, it).toString() }
-                        val tr = if (c != null && c.modified == d.mod && c.size == d.size && c.folder == f.uri) c.copy(lrc = lrcUri) else readTrack(tree, f.uri, d, ext, lrcUri, c?.added ?: now)
+                        val tr = if (c != null && c.modified == d.mod && c.size == d.size && c.folder == f.uri) c.copy(lrc = lrcUri) else { if (Engine.playing) try { Thread.sleep(6) } catch (_: Exception) {}; readTrack(tree, f.uri, d, ext, lrcUri, c?.added ?: now) }
                         if (tr == null) continue   // a video file, not music
                         found.add(tr)
                         n++

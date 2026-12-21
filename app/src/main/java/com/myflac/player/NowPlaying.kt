@@ -73,6 +73,7 @@ fun AudioInfo(close: () -> Unit) {
         "USB bus errors" to (if (direct) "${Native.isoErr() * 2} ms lost in ${Native.isoEv()} events (DAC link dropped packets)" else "n/a"),
         "USB thread worst delay" to (if (direct) "${Native.maxGap()} ms (gaps start above about 90 ms)" else "n/a"),
         "Last USB gap" to (if (direct) Native.lastEv().let { if (it < 0) "none" else "%.1f s after a song start or seek".format(it / 1000.0) } else "n/a"),
+        "Library scan" to (if (Library.scanning) "running now (can steal CPU from playback)" else "idle"),
         "Clipped samples" to (if (direct) DirectSink.clips.toString() else "n/a"),
         "Start of song" to (if (direct) "short fade-in (about 40 ms) after start or seek" else "n/a"))
     AlertDialog(close, confirmButton = { TextButton(close) { Text("Close") } }, title = { Text("Audio information") }, text = {
@@ -298,7 +299,7 @@ fun QueueView() {
 @Composable
 fun MiniPlayer(open: () -> Unit) {
     val t = Engine.current ?: return
-    Row(Modifier.padding(10.dp, 6.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Pal.card).clickable(onClick = open).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(10.dp, 6.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Pal.card).glassEdge(RoundedCornerShape(16.dp)).clickable(onClick = open).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Cover(t.uri, Modifier.size(46.dp), 128, 10.dp)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.fg)
