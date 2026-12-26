@@ -3,6 +3,7 @@ plugins {
     id 'org.jetbrains.kotlin.android'
     id 'org.jetbrains.kotlin.plugin.compose'
 }
+def runNo = Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '29')
 android {
     namespace 'com.myflac.player'
     compileSdk 35
@@ -10,7 +11,7 @@ android {
         applicationId 'com.myflac.player'
         minSdk 28
         targetSdk 34
-        versionCode (System.getenv('GITHUB_RUN_NUMBER') ?: '29').toInteger()
+        versionCode runNo
         versionName '9.3'
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a'; debugSymbolLevel 'NONE' }
         resourceConfigurations += ['en']
