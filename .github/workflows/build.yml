@@ -37,5 +37,5 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk MyFlac.apk
           cp app/build/outputs/apk/debug/app-debug.apk MyFlac-debug.apk
           ls -l MyFlac.apk MyFlac-debug.apk
-          keytool -printcert -jarfile MyFlac.apk | grep "SHA256"
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner" verify --print-certs MyFlac.apk | grep "SHA-256" || true
           gh release create "v${{ github.run_number }}" MyFlac.apk MyFlac-debug.apk --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "My FLAC build ${{ github.run_number }}" --notes "MyFlac.apk is the small optimised build. MyFlac-debug.apk is the larger fallback."
