@@ -10,17 +10,25 @@ android {
         applicationId 'com.myflac.player'
         minSdk 28
         targetSdk 34
-        versionCode 28
+        versionCode (System.getenv('GITHUB_RUN_NUMBER') ?: '29').toInteger()
         versionName '9.3'
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a'; debugSymbolLevel 'NONE' }
         resourceConfigurations += ['en']
     }
+    signingConfigs {
+        permanent {
+            def ksf = System.getenv('KEYSTORE_FILE'); def kpw = System.getenv('KEYSTORE_PASSWORD')
+            if (ksf && kpw) { storeFile file(ksf); storePassword kpw; keyAlias 'myflac'; keyPassword kpw }
+        }
+    }
+    def permanentKey = System.getenv('KEYSTORE_FILE') && System.getenv('KEYSTORE_PASSWORD')
     buildTypes {
+        debug { if (permanentKey) signingConfig signingConfigs.permanent }
         release {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.debug
+            signingConfig permanentKey ? signingConfigs.permanent : signingConfigs.debug
         }
     }
     packaging {

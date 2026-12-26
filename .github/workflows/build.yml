@@ -15,7 +15,20 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Signing key
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Using the permanent signing key"
+          else
+            echo "No signing secret found. Using a temporary key, so this build must be installed fresh."
+          fi
       - name: Build
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: gradle assembleDebug assembleRelease --no-daemon
       - name: Publish APK
         env:
@@ -24,4 +37,5 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk MyFlac.apk
           cp app/build/outputs/apk/debug/app-debug.apk MyFlac-debug.apk
           ls -l MyFlac.apk MyFlac-debug.apk
+          keytool -printcert -jarfile MyFlac.apk | grep "SHA256"
           gh release create "v${{ github.run_number }}" MyFlac.apk MyFlac-debug.apk --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "My FLAC build ${{ github.run_number }}" --notes "MyFlac.apk is the small optimised build. MyFlac-debug.apk is the larger fallback."

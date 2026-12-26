@@ -163,7 +163,32 @@ object Engine {
         refreshOutputs()
     }
 
+    /** "Open with My FLAC" from a file manager or another app. */
+    fun playExternal(u: android.net.Uri) {
+        val key = u.toString()
+        val inLib = tracks().indexOfFirst { it.uri.toString() == key }
+        if (inLib >= 0) { play(tracks(), inLib); return }
+        thread {
+            var name = u.lastPathSegment?.substringAfterLast('/') ?: "Audio"
+            try { app.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) name = it.getString(0) ?: name } } catch (_: Exception) {}
+            var title = name.substringBeforeLast('.'); var artist = "Unknown artist"; var album = ""; var dur = 0L
+            try {
+                val r = android.media.MediaMetadataRetriever()
+                r.setDataSource(app, u)
+                r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let { title = it }
+                r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }?.let { artist = it }
+                r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }?.let { album = it }
+                dur = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                r.release()
+            } catch (_: Exception) {}
+            val t = Track("ext:$key", u, title, artist, album, "", 0, 0, 0, "", null, "", "", name.substringAfterLast('.', "").lowercase(), 0, 0, System.currentTimeMillis(), dur, 0, 0, 0, 2)
+            h.post { play(listOf(t), 0) }
+        }
+    }
+    private fun tracks() = Library.tracks
+
     fun onIntent(i: Intent?) {
+        if (i?.action == Intent.ACTION_VIEW && i.data != null) { val u = i.data!!; i.data = null; i.action = Intent.ACTION_MAIN; playExternal(u); return }
         if (i?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
         val d = usbDev(i)
         if (d != null && Usb.isAudio(d)) onDacAttached(d)
