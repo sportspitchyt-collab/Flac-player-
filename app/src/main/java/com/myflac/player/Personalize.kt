@@ -10,6 +10,9 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -106,9 +109,9 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.glow(a: Float) {
     blob(w * (.5f + .32f * sin(a * .6f + 1f)), h * (.68f + .08f * cos(a * .9f)), w * .9f, third, if (glass) .8f else .5f)
 }
 
-/** Frosted-glass edge: a thin bright rim that is brighter at the top left, only on glass themes. */
+/** Liquid glass surface finish: a soft light sheen across the top and a thin bright rim. Only on glass themes. */
 fun Modifier.glassEdge(shape: androidx.compose.ui.graphics.Shape): Modifier =
-    if (Pal.theme.glass) this.border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = if (Pal.dark) .55f else .95f), Color.White.copy(alpha = .08f), Color.White.copy(alpha = if (Pal.dark) .3f else .7f))), shape) else this
+    if (Pal.theme.glass) this.background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (Pal.dark) .16f else .55f), Color.Transparent), endY = 220f), shape).border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = if (Pal.dark) .55f else .95f), Color.White.copy(alpha = .08f), Color.White.copy(alpha = if (Pal.dark) .3f else .7f))), shape) else this
 
 /** The page background: slow drifting colour glows in the theme's accent colours, or a still glow when flow is off. */
 fun Modifier.flowBackground(): Modifier = composed {
@@ -119,4 +122,18 @@ fun Modifier.flowBackground(): Modifier = composed {
         val a by t.animateFloat(0f, 6.2832f, infiniteRepeatable(tween(Fx.ms(28000), easing = LinearEasing)), label = "a")
         drawBehind { glow(a) }
     }
+}
+
+/** A list row as a glass tile (glass themes only). Put it before clickable so the whole tile is tappable. */
+fun Modifier.glassRow(radius: androidx.compose.ui.unit.Dp = 18.dp): Modifier {
+    if (!Pal.theme.glass) return this
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(radius)
+    return this.padding(horizontal = 12.dp, vertical = 3.dp).clip(shape).background(Pal.card).glassEdge(shape)
+}
+
+/** A card with padding inside, as glass (glass themes only). */
+fun Modifier.glassCard(radius: androidx.compose.ui.unit.Dp = 18.dp): Modifier {
+    if (!Pal.theme.glass) return this
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(radius)
+    return this.clip(shape).background(Pal.card).glassEdge(shape).padding(8.dp)
 }

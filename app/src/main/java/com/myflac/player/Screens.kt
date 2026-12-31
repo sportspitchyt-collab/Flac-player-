@@ -110,7 +110,7 @@ fun EqBars(active: Boolean, color: Color = Accent) {
 @Composable
 fun HeroButton(text: String, icon: ImageVector, modifier: Modifier, filled: Boolean, onClick: () -> Unit) {
     val bg = if (filled) Brush.horizontalGradient(listOf(Accent, Accent2)) else Brush.horizontalGradient(listOf(Pal.card, Pal.card))
-    Row(modifier.height(52.dp).clip(RoundedCornerShape(26.dp)).background(bg).bounce(onClick), Arrangement.Center, Alignment.CenterVertically) {
+    Row(modifier.height(52.dp).clip(RoundedCornerShape(26.dp)).background(bg).let { if (filled) it else it.glassEdge(RoundedCornerShape(26.dp)) }.bounce(onClick), Arrangement.Center, Alignment.CenterVertically) {
         Icon(icon, null, tint = if (filled) Color.White else Accent)
         Text("  $text", color = if (filled) Color.White else Pal.fg, fontWeight = FontWeight.SemiBold)
     }
@@ -149,7 +149,7 @@ fun TrackRow(t: Track, onClick: () -> Unit, onRemove: (() -> Unit)? = null, modi
     val on = Engine.current?.id == t.id
     var menu by remember { mutableStateOf(false) }
     var add by remember { mutableStateOf(false) }
-    Row(modifier.fillMaxWidth().bounce(onClick).padding(20.dp, 6.dp, 4.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().glassRow().bounce(onClick).padding(20.dp, 6.dp, 4.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Cover(t.uri, Modifier.size(52.dp), 128, 10.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (on) Accent else Pal.fg, fontSize = 16.sp)
@@ -172,7 +172,7 @@ fun TrackRow(t: Track, onClick: () -> Unit, onRemove: (() -> Unit)? = null, modi
 
 @Composable
 fun AlbumCard(name: String, t: Track, modifier: Modifier, onClick: () -> Unit) {
-    Column(modifier.bounce(onClick)) {
+    Column(modifier.glassCard().bounce(onClick)) {
         Cover(t.uri, Modifier.fillMaxWidth().aspectRatio(1f), 384, 12.dp)
         Text(name, Modifier.padding(top = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.fg, fontSize = 14.sp)
         Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.dim, fontSize = 12.sp)
@@ -188,7 +188,7 @@ fun Modifier.bounce(onClick: () -> Unit): Modifier = composed {
 }
 
 @Composable
-fun TrackCard(t: Track, onClick: () -> Unit) = Column(Modifier.width(150.dp).bounce(onClick)) {
+fun TrackCard(t: Track, onClick: () -> Unit) = Column(Modifier.width(if (Pal.theme.glass) 166.dp else 150.dp).glassCard().bounce(onClick)) {
     Cover(t.uri, Modifier.size(150.dp), 320, 12.dp)
     Text(t.title, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.fg, fontSize = 14.sp)
     Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Pal.dim, fontSize = 12.sp)
@@ -320,7 +320,7 @@ fun LibraryScreen(open: (Detail) -> Unit) {
             LazyColumn {
                 items(groups) { (n, l) ->
                     val label = if (sec == 4) n.substringAfter(':').split('/').takeLast(2).joinToString(" / ").ifEmpty { n } else n
-                    ListItem({ Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }, Modifier.clickable { open(Detail(label, "${l.size} songs", l.first().uri) { l.sortedWith(compareBy({ it.album }, { it.disc }, { it.no })) }) },
+                    ListItem({ Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }, Modifier.glassRow().clickable { open(Detail(label, "${l.size} songs", l.first().uri) { l.sortedWith(compareBy({ it.album }, { it.disc }, { it.no })) }) },
                         supportingContent = { Text("${l.size} songs") }, leadingContent = { Cover(l.first().uri, Modifier.size(48.dp), 96, 8.dp) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
                 }
@@ -336,17 +336,17 @@ fun PlaylistsScreen(open: (Detail) -> Unit) {
     LazyColumn(Modifier.fillMaxSize()) {
         item { Title("Playlists") { IconButton({ creating = true }) { Icon(Icons.Rounded.Add, "New playlist", tint = Pal.fg) } } }
         item {
-            ListItem({ Text("Favorites") }, Modifier.clickable { open(Detail("Favorites", "", null) { Library.tracks.filter { it.id in Library.favs } }) },
+            ListItem({ Text("Favorites") }, Modifier.glassRow().clickable { open(Detail("Favorites", "", null) { Library.tracks.filter { it.id in Library.favs } }) },
                 supportingContent = { Text("${Library.favs.count { it in Library.byId }} songs") }, leadingContent = { Icon(Icons.Rounded.Favorite, null, tint = Accent) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
         }
         item {
-            ListItem({ Text("Recently played") }, Modifier.clickable { open(Detail("Recently played", "", null) { Library.history.mapNotNull { Library.byId[it] } }) },
+            ListItem({ Text("Recently played") }, Modifier.glassRow().clickable { open(Detail("Recently played", "", null) { Library.history.mapNotNull { Library.byId[it] } }) },
                 supportingContent = { Text("${Library.history.size} songs") }, leadingContent = { Icon(Icons.Rounded.History, null, tint = Accent) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
         }
         items(Library.playlists) { (n, ids) ->
-            ListItem({ Text(n) }, Modifier.clickable { open(Detail(n, "", null, n) { Library.playlistTracks(n) }) },
+            ListItem({ Text(n) }, Modifier.glassRow().clickable { open(Detail(n, "", null, n) { Library.playlistTracks(n) }) },
                 supportingContent = { Text("${ids.size} songs") }, leadingContent = { Icon(Icons.Rounded.QueueMusic, null, tint = Accent) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
         }

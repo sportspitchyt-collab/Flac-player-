@@ -71,12 +71,17 @@ fun AudioInfo(close: () -> Unit) {
         "Crossfeed" to listOf("off", "light", "medium", "strong")[Sound.cross],
         "USB underruns" to (if (direct) "${Native.under() * 2} ms of silence in ${Native.underEv()} events (app did not feed in time)" else "n/a"),
         "USB bus errors" to (if (direct) "${Native.isoErr() * 2} ms lost in ${Native.isoEv()} events (DAC link dropped packets)" else "n/a"),
+        "USB error type" to (if (direct) errName(Native.lastErr()) + ", " + Native.errPk() + " bad packets" else "n/a"),
+        "USB thread priority" to (if (direct) Native.prio().let { if (it == 99) "not started" else if (it <= -10) "$it (high)" else "$it (normal, the phone refused the audio priority)" } else "n/a"),
         "USB thread worst delay" to (if (direct) "${Native.maxGap()} ms (gaps start above about 90 ms)" else "n/a"),
         "Last USB gap" to (if (direct) Native.lastEv().let { if (it < 0) "none" else "%.1f s after a song start or seek".format(it / 1000.0) } else "n/a"),
         "Library scan" to (if (Library.scanning) "running now (can steal CPU from playback)" else "idle"),
         "Clipped samples" to (if (direct) DirectSink.clips.toString() else "n/a"),
         "Start of song" to (if (direct) "short fade-in (about 40 ms) after start or seek" else "n/a"))
-    AlertDialog(close, confirmButton = { TextButton(close) { Text("Close") } }, title = { Text("Audio information") }, text = {
+    val cm = androidx.compose.ui.platform.LocalClipboardManager.current
+    AlertDialog(close, confirmButton = { TextButton(close) { Text("Close") } },
+        dismissButton = { TextButton({ cm.setText(androidx.compose.ui.text.AnnotatedString(rows.joinToString("\n") { it.first + ": " + it.second })) }) { Text("Copy report") } },
+        title = { Text("Audio information") }, text = {
         Column { rows.forEach { (a, b) -> Column(Modifier.padding(vertical = 3.dp)) { Text(a, fontSize = 11.sp, color = Pal.dim); Text(b, fontSize = 14.sp) } } }
     })
 }
@@ -154,7 +159,7 @@ fun NowPlaying(close: () -> Unit, openSound: () -> Unit) {
                 IconButton({ Engine.repeatMode = (Engine.repeatMode + 2) % 3; Engine.player.repeatMode = Engine.repeatMode }) {
                     Icon(if (Engine.repeatMode == Player_REPEAT_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", tint = if (Engine.repeatMode != 0) Accent else Color.White.copy(alpha = .6f)) }
             }
-            Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .09f)).padding(14.dp, 8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = .09f)).glassEdge(RoundedCornerShape(16.dp)).padding(14.dp, 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("DEEP BASS ENHANCEMENT", Modifier.weight(1f), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Text("%d%%  (+%.1f dB)".format(Sound.bass, Sound.bassDb(Sound.bass)), color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -328,3 +333,15 @@ fun SpeedDialog(close: () -> Unit) {
 }
 
 fun speedText(s: Float): String = if (s == s.toInt().toFloat()) "${s.toInt()}×" else "%.2f".format(s).trimEnd('0') + "×"
+
+fun errName(c: Int) = when (c) {
+    0 -> "none"
+    -18 -> "-18 EXDEV, packets missed their time slot"
+    -71 -> "-71 EPROTO, bus protocol error"
+    -84 -> "-84 EILSEQ, bit error on the cable"
+    -75 -> "-75 EOVERFLOW, DAC sent or took too much"
+    -2 -> "-2 ENOENT, stream stopped"
+    -108 -> "-108 ESHUTDOWN, link shut down"
+    -19 -> "-19 ENODEV, DAC went away"
+    else -> c.toString()
+}

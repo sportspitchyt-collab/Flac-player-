@@ -75,7 +75,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             Pal.theme = Themes.resolve(Engine.themeId, isSystemInDarkTheme())
             Pal.accentOverride = if (Engine.accentArgb != 0L) Color(Engine.accentArgb.toInt()) else null
-            MaterialTheme(if (Pal.dark) darkColorScheme(primary = Accent, background = Pal.bg, surface = Pal.bg) else lightColorScheme(primary = Accent, background = Pal.bg, surface = Pal.bg),
+            val gl = Pal.theme.glass
+            val dialogTint = if (Pal.dark) Color(0xEB182046) else Color(0xEBF2F7FF)
+            val chipTint = if (Pal.dark) Color.White.copy(alpha = .2f) else Color.White.copy(alpha = .75f)
+            MaterialTheme(if (Pal.dark) darkColorScheme(primary = Accent, background = Pal.bg, surface = Pal.bg).let { if (gl) it.copy(surfaceContainerHigh = dialogTint, surfaceContainer = dialogTint, secondaryContainer = chipTint) else it }
+                else lightColorScheme(primary = Accent, background = Pal.bg, surface = Pal.bg).let { if (gl) it.copy(surfaceContainerHigh = dialogTint, surfaceContainer = dialogTint, secondaryContainer = chipTint) else it },
                 shapes = Shapes(small = RoundedCornerShape(14.dp), medium = RoundedCornerShape(20.dp), large = RoundedCornerShape(28.dp))) { App() }
         }
     }

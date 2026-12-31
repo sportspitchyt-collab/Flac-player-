@@ -43,7 +43,7 @@ import kotlin.math.*
 
 @Composable
 private fun Row2(icon: ImageVector, title: String, sub: String = "", onClick: (() -> Unit)? = null, trailing: @Composable (() -> Unit)? = null) =
-    ListItem({ Text(title) }, if (onClick != null) Modifier.bounce(onClick) else Modifier,
+    ListItem({ Text(title) }, if (onClick != null) Modifier.glassRow().bounce(onClick) else Modifier.glassRow(),
         supportingContent = if (sub.isNotEmpty()) ({ Text(sub) }) else null, leadingContent = { Icon(icon, null, tint = Accent) }, trailingContent = trailing,
         colors = ListItemDefaults.colors(containerColor = Color.Transparent, headlineColor = Pal.fg, supportingColor = Pal.dim))
 
@@ -58,14 +58,14 @@ private fun Page(title: String, back: () -> Unit, content: LazyListScope.() -> U
 
 @Composable
 private fun Opt(selected: Boolean, text: String, sub: String = "", onClick: () -> Unit) =
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().glassRow().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected, onClick)
         Column { Text(text, color = Pal.fg); if (sub.isNotEmpty()) Text(sub, color = Pal.dim, fontSize = 12.sp) }
     }
 
 @Composable
 private fun Slide(label: String, value: Float, range: ClosedFloatingPointRange<Float>, text: String, onChange: (Float) -> Unit) =
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().glassRow().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.width(78.dp), color = Pal.fg, fontSize = 13.sp)
         Slider(value, onChange, Modifier.weight(1f), valueRange = range)
         Text(text, Modifier.width(62.dp), color = Pal.dim, fontSize = 12.sp, textAlign = TextAlign.End)

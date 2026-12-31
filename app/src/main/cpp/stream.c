@@ -32,6 +32,7 @@ struct slot { struct usbdevfs_urb *urb; int real; int gen; int busy; int fb; };
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t th;
 static int running, stopping, paused, failed, fd_, rate_, gen;
+static volatile int lastErr, errPk, prioNow = 99;
 static volatile int under, isoerr, primed, loopDone, underEv, isoEv, underState, isoState, maxGapMs;
 static volatile int64_t flushT, lastEvMs = -1, lastReap;
 static int64_t nowms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
@@ -110,6 +111,7 @@ static void read_fb(struct usbdevfs_urb *u) {
 
 static void *loop(void *x) {
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), -19);
+    prioNow = getpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid));
     for (int i = 0; i < NURB; i++) if (submit(&slots[i]) < 0) { failed = errno ? errno : 1; break; }
     if (fbep_ && !failed) submit_fb();
     int idle = 0;
@@ -124,9 +126,9 @@ static void *loop(void *x) {
         struct slot *s = r->usercontext;
         s->busy = 0;
         if (s->fb) { read_fb(r); if (submit_fb() < 0) fbep_ = 0; continue; }
-        int bad = r->status != 0;
-        if (!bad) for (int k = 0; k < r->number_of_packets; k++) if (r->iso_frame_desc[k].status != 0) { bad = 1; break; }
-        if (bad) { isoerr++; if (!isoState) { isoEv++; lastEvMs = nowms() - flushT; } isoState = 1; } else isoState = 0;
+        int code = r->status, bad = code != 0;
+        for (int k = 0; k < r->number_of_packets; k++) if (r->iso_frame_desc[k].status != 0) { if (!code) code = r->iso_frame_desc[k].status; bad = 1; errPk++; }
+        if (bad) { lastErr = code; isoerr++; if (!isoState) { isoEv++; lastEvMs = nowms() - flushT; } isoState = 1; } else isoState = 0;
         { int64_t t = nowms(); if (lastReap && t - lastReap > maxGapMs) maxGapMs = (int)(t - lastReap); lastReap = t; }
         pthread_mutex_lock(&mu);
         if (s->gen == gen) { inflight -= s->real; played += s->real; }
@@ -156,7 +158,7 @@ int us_start(int fd, int rate, int ep, int pps, int sub, int fbep) {
     npkt = pps >= 8000 ? 16 : (pps >= 1000 ? 2 : 1);
     maxf = (int)(((int64_t)rate * 1002 / 1000 + pps - 1) / pps) + 1;
     nominal = ((int64_t)rate << 16) / pps; fbv = nominal;
-    stopping = failed = 0; paused = 1; acc = 0; under = 0; isoerr = 0; primed = 0; loopDone = 0; underEv = isoEv = underState = isoState = maxGapMs = 0; lastEvMs = -1; lastReap = 0; flushT = nowms();
+    stopping = failed = 0; paused = 1; acc = 0; under = 0; isoerr = 0; primed = 0; loopDone = 0; lastErr = 0; errPk = 0; underEv = isoEv = underState = isoState = maxGapMs = 0; lastEvMs = -1; lastReap = 0; flushT = nowms();
     cap = rate; ring = malloc((size_t)cap * 8);
     head = count = inflight = 0; played = 0; gen++;
     for (int i = 0; i < NURB; i++) {
@@ -229,6 +231,9 @@ F(jint, free)(JNIEnv *e, jclass c) { return us_free(); }
 F(jint, under)(JNIEnv *e, jclass c) { return under; }
 F(jint, isoErr)(JNIEnv *e, jclass c) { return isoerr; }
 F(void, run)(JNIEnv *e, jclass c) { loop(NULL); }
+F(jint, lastErr)(JNIEnv *e, jclass c) { return lastErr; }
+F(jint, errPk)(JNIEnv *e, jclass c) { return errPk; }
+F(jint, prio)(JNIEnv *e, jclass c) { return prioNow; }
 F(jint, maxGap)(JNIEnv *e, jclass c) { return maxGapMs; }
 F(jint, underEv)(JNIEnv *e, jclass c) { return underEv; }
 F(jint, isoEv)(JNIEnv *e, jclass c) { return isoEv; }

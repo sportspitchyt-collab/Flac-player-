@@ -23,6 +23,9 @@ object Native {
     @JvmStatic external fun under(): Int
     @JvmStatic external fun isoErr(): Int
     @JvmStatic external fun run()
+    @JvmStatic external fun lastErr(): Int
+    @JvmStatic external fun errPk(): Int
+    @JvmStatic external fun prio(): Int
     @JvmStatic external fun maxGap(): Int
     @JvmStatic external fun underEv(): Int
     @JvmStatic external fun isoEv(): Int
